@@ -33,7 +33,7 @@ Você prefere isso ou aquilo? Site estático (GitHub Pages) com banco no Supabas
 - `supabase/schema.sql`: tabelas, RLS e funções. O site só lê `alternativas`;
   tudo o que escreve passa pelas funções, que validam o que chega.
 - `supabase/migracoes/`: as mudanças aplicadas no banco depois da primeira versão.
-- `.github/workflows/manter-ativo.yml`: consulta o banco a cada 3 dias para o
+- `.github/workflows/manter-ativo.yml`: consulta o banco todo dia para o
   plano gratuito do Supabase não pausar o projeto.
 
 ## Testes

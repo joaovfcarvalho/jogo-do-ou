@@ -1,11 +1,13 @@
 # O plano gratuito do Supabase pausa o projeto depois de 7 dias sem uso.
-# Este agendamento consulta o banco a cada 3 dias. No dia 1 de cada mês também
+# Mesmo consultando a cada 3 dias o projeto foi pausado em novembro/2026, então
+# agora consulta todo dia, lê uma tabela além de chamar a função e tenta de novo
+# se a rede falhar. No dia 1 de cada mês também
 # grava um commit, porque o GitHub desliga agendamentos de repositórios
 # públicos que passam 60 dias sem atividade.
 name: Manter o banco ativo
 on:
   schedule:
-    - cron: "17 12 */3 * *"
+    - cron: "17 12 * * *"
   workflow_dispatch:
 permissions:
   contents: write
@@ -18,9 +20,11 @@ jobs:
         run: |
           URL=$(grep -o "https://[a-z0-9]*\.supabase\.co" js/config.js)
           CHAVE=$(grep -o "sb_publishable_[A-Za-z0-9_-]*" js/config.js)
-          curl -sf -X POST "$URL/rest/v1/rpc/ping" -H "apikey: $CHAVE" -H "Content-Type: application/json" -d '{}'
+          OPCOES="-sf --retry 5 --retry-delay 30 --retry-all-errors"
+          curl $OPCOES -X POST "$URL/rest/v1/rpc/ping" -H "apikey: $CHAVE" -H "Content-Type: application/json" -d '{}'
+          curl $OPCOES "$URL/rest/v1/alternativas?select=id&limit=1" -H "apikey: $CHAVE"
       - name: Registrar atividade no dia 1 de cada mês
-        # O cron "*/3" sempre roda no dia 1; o disparo manual também grava.
+        # O disparo manual também grava.
         run: |
           if [ "$(date -u +%d)" = "01" ] || [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             date -u +%Y-%m-%dT%H:%MZ > .ultima-atividade
