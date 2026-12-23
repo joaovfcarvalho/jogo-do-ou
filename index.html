@@ -98,6 +98,19 @@
       </div>
     </section>
 
+    <!-- Entrar na sala pelo convite -->
+    <section id="tela-entrar" class="tela" hidden aria-labelledby="titulo-entrar">
+      <h1 id="titulo-entrar" class="titulo">Entrar na sala</h1>
+      <p id="entrar-motivo" class="nota" role="status"></p>
+      <form id="form-nome-entrar" class="sugerir">
+        <label class="campo" for="nome-entrar">
+          <span class="campo-rotulo">Seu nome no jogo</span>
+          <input id="nome-entrar" type="text" maxlength="20" autocomplete="nickname" placeholder="Ex.: Bruno" required>
+        </label>
+        <button class="botao" type="submit">Entrar na sala</button>
+      </form>
+    </section>
+
     <!-- Sala -->
     <section id="tela-sala" class="tela" hidden aria-label="Sala">
       <div class="barra-jogo">

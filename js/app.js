@@ -9,6 +9,7 @@
 
   var estado = {
     jogador: ler('jogador', ''),
+    aparelho: codigoDoAparelho(),
     familia: ler('familia', false),
     equilibrado: ler('equilibrado', true),
     lista: [],
@@ -44,6 +45,20 @@
   function gravar(chave, valor) {
     try { localStorage.setItem('jdo:' + chave, JSON.stringify(valor)); } catch (e) { /* modo privado */ }
   }
+
+  // Código sorteado uma vez por navegador: separa duas pessoas com o mesmo nome.
+  function codigoDoAparelho() {
+    var cod = ler('aparelho', null);
+    if (typeof cod !== 'string' || !cod) {
+      cod = Array.from(crypto.getRandomValues(new Uint8Array(16)), function (b) {
+        return b.toString(16).padStart(2, '0');
+      }).join('');
+      gravar('aparelho', cod);
+    }
+    return cod;
+  }
+
+  function nomeEmUso(e) { return /nome em uso/.test(e.message); }
 
   var avisoTimer = null;
   function avisar(msg, erro) {
@@ -191,7 +206,7 @@
 
   // ---------------------------------------------------------------- telas
 
-  var TELAS = ['inicio', 'jogo', 'sala', 'ranking', 'sugerir'];
+  var TELAS = ['inicio', 'jogo', 'entrar', 'sala', 'ranking', 'sugerir'];
 
   function mostrar(nome) {
     TELAS.forEach(function (t) { $('#tela-' + t).hidden = t !== nome; });
@@ -305,7 +320,7 @@
       b.title = alt.texto;
       b.addEventListener('click', function () {
         b.disabled = true;
-        Api.sinalizar(id).then(function () {
+        Api.sinalizar(id, estado.aparelho).then(function () {
           b.textContent = 'anotado';
         }).catch(function () {
           b.disabled = false;
@@ -319,21 +334,27 @@
 
   // ---------------------------------------------------------------- sala
 
-  function precisaNome() {
-    if (estado.jogador) return false;
-    location.hash = '#inicio';
-    avisar('Antes, escreva seu nome no jogo.', true);
-    setTimeout(function () { $('#nome').focus(); }, 50);
-    return true;
+  // Quem chega pelo convite sem nome (ou com um nome já usado na sala) escolhe um aqui.
+  function pedirNome(codigo, motivo) {
+    mostrar('entrar');
+    estado.salaPendente = codigo;
+    $('#titulo-entrar').textContent = 'Entrar na sala ' + codigo;
+    $('#entrar-motivo').textContent = motivo || 'Escreva seu nome para a galera saber quem é você.';
+    $('#nome-entrar').value = estado.jogador;
+    $('#nome-entrar').focus();
   }
 
   async function criarSala() {
     salvarNome();
-    if (precisaNome()) return;
+    if (!estado.jogador) {
+      avisar('Antes, escreva seu nome no jogo.', true);
+      $('#nome').focus();
+      return;
+    }
     var botao = $('#criar-sala');
     botao.disabled = true;
     try {
-      var st = await Api.criarSala($('#modo-sala').value, estado.familia, estado.jogador);
+      var st = await Api.criarSala($('#modo-sala').value, estado.familia, estado.jogador, estado.aparelho);
       location.hash = '#sala/' + st.codigo;
     } catch (e) {
       avisar('Não deu para criar a sala. Confira a internet e tente de novo.', true);
@@ -343,7 +364,7 @@
   }
 
   async function abrirSala(codigo) {
-    if (precisaNome()) { estado.salaPendente = codigo; return; }
+    if (!estado.jogador) { pedirNome(codigo); return; }
     mostrar('sala');
     estado.salaRodada = -1;
     estado.salaRevelada = false;
@@ -356,7 +377,7 @@
     $('#resultado-sala').textContent = 'Entrando na sala…';
     try {
       await carregar();
-      var st = await Api.entrarSala(codigo, estado.jogador);
+      var st = await Api.entrarSala(codigo, estado.jogador, estado.aparelho);
       if (!st) {
         avisar('Sala ' + codigo + ' não encontrada. Confira o código.', true);
         location.hash = '#inicio';
@@ -367,6 +388,10 @@
       pararSala();
       estado.salaTimer = setInterval(consultarSala, INTERVALO_SALA);
     } catch (e) {
+      if (nomeEmUso(e)) {
+        pedirNome(codigo, 'Já tem ' + estado.jogador + ' nesta sala. Escolha outro nome.');
+        return;
+      }
       $('#resultado-sala').textContent = 'Não deu para entrar na sala. Confira a internet e abra o link de novo.';
     }
   }
@@ -442,13 +467,18 @@
       var nomesB = st.votos.filter(function (v) { return v.escolha === 'b'; }).map(function (v) { return v.jogador; });
       var total = nomesA.length + nomesB.length;
       var meu = st.votos.filter(function (v) { return v.jogador === estado.jogador; })[0];
+      // Só marca o voto que o banco contou: o que chega depois de revelar não vale.
+      marcarEscolha($('#dilema-sala'), null);
       revelarDilema($('#dilema-sala'), {
         pctA: total ? nomesA.length / total : 0.5,
-        escolha: estado.salaMeuVoto || (meu && meu.escolha), nomesA: nomesA, nomesB: nomesB
+        escolha: meu && meu.escolha, nomesA: nomesA, nomesB: nomesB
       });
       var par = estado.salaPar;
       var res = $('#resultado-sala');
       res.innerHTML = '';
+      if (estado.salaMeuVoto && !meu) {
+        res.appendChild(el('p', null, 'Seu voto chegou depois que a rodada foi revelada e não contou.'));
+      }
       res.appendChild(el('p', null, total === 0 ? 'Ninguém votou nesta rodada.'
         : nomesA.length === nomesB.length ? 'Empate na mesa, ' + nomesA.length + ' a ' + nomesB.length + '.'
         : 'A mesa foi de ' + nomeDoLado(par, nomesA.length > nomesB.length ? 'a' : 'b') + ', ' +
@@ -555,12 +585,13 @@
     estado.salaMeuVoto = lado;
     marcarEscolha($('#dilema-sala'), lado);
     try {
-      var novo = await Api.votarSala(st.codigo, estado.salaRodada, estado.jogador, lado);
+      var novo = await Api.votarSala(st.codigo, estado.salaRodada, estado.jogador, lado, estado.aparelho);
       if (novo) await aplicarSala(novo);
     } catch (e) {
       estado.salaMeuVoto = null;
       marcarEscolha($('#dilema-sala'), null);
-      avisar('O voto não foi registrado. Toque de novo.', true);
+      avisar(nomeEmUso(e) ? 'Outra pessoa entrou na sala com o seu nome. Saia e entre com outro.'
+        : 'O voto não foi registrado. Toque de novo.', true);
     }
   }
 
@@ -707,13 +738,14 @@
       location.hash = '#jogo/' + b.dataset.modo;
     });
   });
-  $('#nome').addEventListener('change', function () {
-    salvarNome();
-    if (estado.jogador && estado.salaPendente) {
-      var cod = estado.salaPendente;
-      estado.salaPendente = null;
-      location.hash = '#sala/' + cod;
-    }
+  $('#nome').addEventListener('change', salvarNome);
+  $('#form-nome-entrar').addEventListener('submit', function (ev) {
+    ev.preventDefault();
+    var nome = $('#nome-entrar').value.trim().slice(0, 20);
+    if (!nome) { avisar('Escreva seu nome para entrar.', true); return; }
+    estado.jogador = nome;
+    gravar('jogador', nome);
+    abrirSala(estado.salaPendente);
   });
   $('#familia').addEventListener('change', function (e) { estado.familia = e.target.checked; gravar('familia', estado.familia); });
   $('#equilibrado').addEventListener('change', function (e) { estado.equilibrado = e.target.checked; gravar('equilibrado', estado.equilibrado); });

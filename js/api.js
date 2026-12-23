@@ -45,15 +45,15 @@
         p_b_boa: par.b.boa, p_b_ruim: par.b.ruim, p_escolha: escolha, p_jogador: jogador
       });
     },
-    sinalizar: function (id) { return rpc('sinalizar', { p_id: id }); },
+    sinalizar: function (id, aparelho) { return rpc('sinalizar', { p_id: id, p_aparelho: aparelho }); },
     sugerir: function (tipo, texto, adulto, autor) {
       return rpc('sugerir', { p_tipo: tipo, p_texto: texto, p_adulto: adulto, p_autor: autor });
     },
-    criarSala: function (modo, familia, jogador) {
-      return rpc('criar_sala', { p_modo: modo, p_familia: familia, p_jogador: jogador });
+    criarSala: function (modo, familia, jogador, aparelho) {
+      return rpc('criar_sala', { p_modo: modo, p_familia: familia, p_jogador: jogador, p_aparelho: aparelho });
     },
-    entrarSala: function (codigo, jogador) {
-      return rpc('entrar_sala', { p_codigo: codigo, p_jogador: jogador });
+    entrarSala: function (codigo, jogador, aparelho) {
+      return rpc('entrar_sala', { p_codigo: codigo, p_jogador: jogador, p_aparelho: aparelho });
     },
     sairSala: function (codigo, jogador) {
       return rpc('sair_sala', { p_codigo: codigo, p_jogador: jogador });
@@ -64,8 +64,10 @@
     novaRodada: function (codigo, rodada, a, b) {
       return rpc('nova_rodada', { p_codigo: codigo, p_rodada: rodada, p_a: a, p_b: b });
     },
-    votarSala: function (codigo, rodada, jogador, escolha) {
-      return rpc('votar_sala', { p_codigo: codigo, p_rodada: rodada, p_jogador: jogador, p_escolha: escolha });
+    votarSala: function (codigo, rodada, jogador, escolha, aparelho) {
+      return rpc('votar_sala', {
+        p_codigo: codigo, p_rodada: rodada, p_jogador: jogador, p_escolha: escolha, p_aparelho: aparelho
+      });
     },
     revelar: function (codigo, rodada) {
       return rpc('revelar', { p_codigo: codigo, p_rodada: rodada });

@@ -20,7 +20,9 @@ Você prefere isso ou aquilo? Site estático (GitHub Pages) com banco no Supabas
   rodada que mais rachou, unanimidades) e um cartão por pessoa, com perfil ("Do
   contra", "Maria vai com as outras", "Lobo solitário"...), os números e uma
   previsão no estilo horóscopo sorteada pelas próprias escolhas.
-- **Sem graça**: três sinalizações tiram a alternativa do jogo.
+- **Nomes na sala**: cada nome pertence a um aparelho; quem chega com um nome já usado
+  escolhe outro.
+- **Sem graça**: sinalizações de três aparelhos diferentes tiram a alternativa do jogo.
 
 ## Arquivos
 

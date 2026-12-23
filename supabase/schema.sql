@@ -59,6 +59,7 @@ create table public.sala_jogadores (
   sala      text not null references public.salas(codigo) on delete cascade,
   jogador   text not null,
   visto_em  timestamptz not null default now(),
+  aparelho  text,                                -- quem é dono do nome (código sorteado no navegador)
   primary key (sala, jogador)
 );
 
@@ -80,6 +81,14 @@ create table public.sala_votos (
   primary key (sala, rodada, jogador)
 );
 
+-- Quem achou cada alternativa sem graça: um aparelho conta uma vez só.
+create table public.sinalizacoes (
+  alternativa  bigint not null references public.alternativas(id) on delete cascade,
+  aparelho     text not null,
+  criada_em    timestamptz not null default now(),
+  primary key (alternativa, aparelho)
+);
+
 create index votos_par_idx on public.votos (a_boa, a_ruim, b_boa, b_ruim);
 
 alter table public.alternativas   enable row level security;
@@ -88,6 +97,7 @@ alter table public.salas          enable row level security;
 alter table public.sala_jogadores enable row level security;
 alter table public.sala_rodadas   enable row level security;
 alter table public.sala_votos     enable row level security;
+alter table public.sinalizacoes   enable row level security;
 
 create policy "leitura das alternativas ativas" on public.alternativas
   for select to anon, authenticated using (ativa);
@@ -121,6 +131,12 @@ returns text language sql immutable set search_path = '' as $$
   select nullif(left(btrim(coalesce(p, '')), 20), '')
 $$;
 
+create function public._aparelho(p text)
+returns text language sql immutable set search_path = '' as $$
+  select nullif(left(btrim(coalesce(p, '')), 64), '')
+$$;
+
+revoke execute on function public._aparelho(text) from public, anon, authenticated;
 revoke execute on function public._utilidade(bigint, bigint) from public, anon, authenticated;
 revoke execute on function public._opcao_valida(text, bigint, bigint) from public, anon, authenticated;
 revoke execute on function public._nome(text) from public, anon, authenticated;
@@ -184,14 +200,22 @@ begin
                  where a.id in (p_a_boa, p_a_ruim, p_b_boa, p_b_ruim)));
 end $$;
 
--- "Sem graça": três sinalizações tiram a alternativa do jogo.
-create function public.sinalizar(p_id bigint)
-returns void language sql security definer set search_path = '' as $$
-  update public.alternativas
-     set sinalizacoes = sinalizacoes + 1,
-         ativa = sinalizacoes + 1 < 3
-   where id = p_id;
-$$;
+-- "Sem graça": sinalizações de três aparelhos diferentes tiram a alternativa do jogo.
+create function public.sinalizar(p_id bigint, p_aparelho text default null)
+returns void language plpgsql security definer set search_path = '' as $$
+declare
+  n integer;
+begin
+  perform 1 from public.alternativas where id = p_id for update;
+  if not found then
+    return;
+  end if;
+  insert into public.sinalizacoes (alternativa, aparelho)
+  values (p_id, coalesce(public._aparelho(p_aparelho), 'desconhecido'))
+  on conflict do nothing;
+  select count(*) into n from public.sinalizacoes where alternativa = p_id;
+  update public.alternativas set sinalizacoes = n, ativa = ativa and n < 3 where id = p_id;
+end $$;
 
 -- Alternativa nova sugerida por um jogador: entra na média do tipo e os votos acertam a nota.
 create function public.sugerir(p_tipo text, p_texto text, p_adulto boolean, p_autor text)
@@ -248,7 +272,7 @@ begin
                    from public.sala_votos v where v.sala = s.codigo and v.rodada = s.rodada), '[]'::jsonb));
 end $$;
 
-create function public.criar_sala(p_modo text, p_familia boolean, p_jogador text)
+create function public.criar_sala(p_modo text, p_familia boolean, p_jogador text, p_aparelho text default null)
 returns jsonb language plpgsql security definer set search_path = '' as $$
 declare
   cod  text;
@@ -266,20 +290,32 @@ begin
     exit when not exists (select 1 from public.salas where codigo = cod);
   end loop;
   insert into public.salas (codigo, modo, familia, anfitriao) values (cod, p_modo, coalesce(p_familia, false), nome);
-  insert into public.sala_jogadores (sala, jogador) values (cod, nome);
+  insert into public.sala_jogadores (sala, jogador, aparelho) values (cod, nome, public._aparelho(p_aparelho));
   return public.estado_sala(cod, nome);
 end $$;
 
-create function public.entrar_sala(p_codigo text, p_jogador text)
+-- Um nome por aparelho em cada sala. Quem saiu do ar há mais de 45 segundos perde
+-- a reserva do nome, para a pessoa poder voltar por outro navegador.
+create function public.entrar_sala(p_codigo text, p_jogador text, p_aparelho text default null)
 returns jsonb language plpgsql security definer set search_path = '' as $$
 declare
   nome text := public._nome(p_jogador);
+  apar text := public._aparelho(p_aparelho);
 begin
-  if nome is null or not exists (select 1 from public.salas where codigo = upper(p_codigo)) then
+  -- Trava a sala, para dois nomes iguais não entrarem no mesmo instante.
+  perform 1 from public.salas where codigo = upper(p_codigo) for update;
+  if nome is null or not found then
     return null;
   end if;
-  insert into public.sala_jogadores (sala, jogador) values (upper(p_codigo), nome)
-  on conflict (sala, jogador) do update set visto_em = now();
+  if exists (select 1 from public.sala_jogadores j
+              where j.sala = upper(p_codigo) and lower(j.jogador) = lower(nome)
+                and j.aparelho is not null and j.aparelho is distinct from apar
+                and j.visto_em > now() - interval '45 seconds') then
+    raise exception 'nome em uso';
+  end if;
+  insert into public.sala_jogadores (sala, jogador, aparelho) values (upper(p_codigo), nome, apar)
+  on conflict (sala, jogador) do update
+     set visto_em = now(), aparelho = coalesce(excluded.aparelho, public.sala_jogadores.aparelho);
   return public.estado_sala(p_codigo, nome);
 end $$;
 
@@ -361,8 +397,9 @@ begin
 end $$;
 
 -- Voto dentro da sala: vale um por jogador por rodada, conta também no placar geral,
--- e a rodada se revela sozinha quando todos os presentes votaram.
-create function public.votar_sala(p_codigo text, p_rodada integer, p_jogador text, p_escolha text)
+-- e a rodada se revela sozinha quando todos os presentes votaram. Depois de revelada
+-- a rodada não aceita mais voto.
+create function public.votar_sala(p_codigo text, p_rodada integer, p_jogador text, p_escolha text, p_aparelho text default null)
 returns jsonb language plpgsql security definer set search_path = '' as $$
 declare
   s    public.salas;
@@ -371,8 +408,14 @@ declare
   n    integer;
 begin
   select * into s from public.salas where codigo = upper(p_codigo) for update;
-  if not found or nome is null or s.rodada <> p_rodada or s.opcao_a is null or p_escolha not in ('a', 'b') then
+  if not found or nome is null or s.rodada <> p_rodada or s.opcao_a is null or s.revelada
+     or p_escolha not in ('a', 'b') then
     return public.estado_sala(p_codigo, nome);
+  end if;
+  if exists (select 1 from public.sala_jogadores j
+              where j.sala = s.codigo and j.jogador = nome
+                and j.aparelho <> public._aparelho(p_aparelho)) then
+    raise exception 'nome em uso';
   end if;
   insert into public.sala_votos (sala, rodada, jogador, escolha) values (s.codigo, s.rodada, nome, p_escolha)
   on conflict do nothing;
