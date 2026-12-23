@@ -4,8 +4,9 @@ Você prefere isso ou aquilo? Site estático (GitHub Pages) com banco no Supabas
 
 ## Como funciona
 
-- **Alternativas**: as 437 da planilha do João e do Bruno (nota 1 a 5 = intensidade:
-  quão boa ou quão ruim), mais as que a galera sugerir no próprio jogo.
+- **Alternativas**: 737 no banco, sendo 437 da planilha do João e do Bruno (nota 1 a 5 =
+  intensidade: quão boa ou quão ruim) e 300 escritas por IA, mais as que a galera
+  sugerir no próprio jogo.
 - **Pareamento**: sorteia a opção A e procura uma B de peso parecido, para o dilema
   ficar difícil (dá para desligar e jogar no aleatório puro).
 - **Três jogos**: boa ou boa, ruim ou ruim, e boa com ruim (cada lado vem com um
@@ -31,8 +32,8 @@ Você prefere isso ou aquilo? Site estático (GitHub Pages) com banco no Supabas
 - `js/app.js`: telas, jogo solo e salas.
 - `js/config.js`: endereço do banco e chave publicável.
 - `supabase/schema.sql`: tabelas, RLS e funções. O site só lê `alternativas`;
-  tudo o que escreve passa pelas funções, que validam o que chega.
-- `supabase/migracoes/`: as mudanças aplicadas no banco depois da primeira versão.
+  tudo o que escreve passa pelas funções, que validam o que chega. É o retrato do
+  banco em produção: toda mudança aplicada lá entra aqui também.
 - `.github/workflows/manter-ativo.yml`: consulta o banco todo dia para o
   plano gratuito do Supabase não pausar o projeto.
 

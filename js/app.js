@@ -752,10 +752,6 @@
     if (!document.hidden && estado.salaTimer) consultarSala();
   });
 
-  // Link antigo no formato ?sala=ABCD vira #sala/ABCD.
-  var q = new URLSearchParams(location.search).get('sala');
-  if (q && !location.hash) location.hash = '#sala/' + q.toUpperCase();
-
   window.addEventListener('hashchange', rota);
   rota();
 })();
