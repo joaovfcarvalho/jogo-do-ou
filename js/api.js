@@ -49,6 +49,10 @@
     sugerir: function (tipo, texto, adulto, autor) {
       return rpc('sugerir', { p_tipo: tipo, p_texto: texto, p_adulto: adulto, p_autor: autor });
     },
+    dilemaDoDia: function (aparelho) { return rpc('dilema_do_dia', { p_aparelho: aparelho }); },
+    votarDia: function (dia, escolha, aparelho, jogador) {
+      return rpc('votar_dia', { p_dia: dia, p_escolha: escolha, p_aparelho: aparelho, p_jogador: jogador });
+    },
     criarSala: function (modo, familia, jogador, aparelho) {
       return rpc('criar_sala', { p_modo: modo, p_familia: familia, p_jogador: jogador, p_aparelho: aparelho });
     },

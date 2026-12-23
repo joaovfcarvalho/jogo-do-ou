@@ -114,6 +114,8 @@ input::placeholder, textarea::placeholder { color: #6B7FB0; }
 .modo-nome { font-weight: 900; font-stretch: 112%; font-size: 1.3rem; }
 .modo-desc { font-size: 0.98rem; }
 .modo:hover { background: #FFF6D6; }
+.modo-dia { margin-top: 24px; background: var(--vermelho); color: var(--branco); border-color: var(--vermelho-fundo); text-decoration: none; }
+.modo-dia:hover { background: var(--vermelho-fundo); }
 
 .sala-acoes { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
 .seletor {

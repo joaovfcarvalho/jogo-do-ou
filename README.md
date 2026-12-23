@@ -12,6 +12,9 @@ Você prefere isso ou aquilo? Site estático (GitHub Pages) com banco no Supabas
   No jogo solo, "Pular" troca o par sem votar e sem mexer nas notas.
 - **Três jogos**: boa ou boa, ruim ou ruim, e boa com ruim (cada lado vem com um
   prêmio e um castigo).
+- **Dilema do dia**: o mesmo par para todo mundo, sorteado na primeira visita do dia (sem
+  alternativas pesadas). Um voto por aparelho; mostra a porcentagem real dos votos e o
+  resultado da véspera.
 - **As notas aprendem com os votos** (modelo de Bradley-Terry):
   P(escolher A) = 1 / (1 + e^(-(U_A - U_B) / 0,8)), com U = nota da boa menos nota
   da ruim. Cada voto move as notas em 0,15 × (resultado − previsão).
