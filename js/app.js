@@ -229,6 +229,8 @@
     estado.modo = modo;
     $('#jogo-modo').textContent = MODOS[modo];
     $('#dilema-solo').innerHTML = '';
+    $('#pular').hidden = true;
+    $('#proxima').hidden = true;
     $('#resultado-solo').textContent = 'Carregando as alternativas…';
     try {
       await carregar();
@@ -245,6 +247,7 @@
     });
     var res = $('#resultado-solo');
     $('#proxima').hidden = true;
+    $('#pular').hidden = !par;
     if (!par) {
       $('#dilema-solo').innerHTML = '';
       res.textContent = 'Não há alternativas suficientes neste modo. Desligue o modo família ou sugira novas.';
@@ -268,6 +271,7 @@
       atualizarNotas(r.ratings);
       revelarDilema($('#dilema-solo'), { pctA: r.p_a, escolha: lado });
       escreverResultadoSolo(par, lado, r);
+      $('#pular').hidden = true;
       $('#proxima').hidden = false;
       $('#proxima').focus({ preventScroll: true });
     } catch (e) {
@@ -276,6 +280,12 @@
     } finally {
       estado.votando = false;
     }
+  }
+
+  // Troca o par sem votar: as notas não mudam e as alternativas demoram a voltar.
+  function pularSolo() {
+    if (estado.votando || estado.votado) return;
+    novoParSolo();
   }
 
   function escreverResultadoSolo(par, lado, r) {
@@ -725,6 +735,7 @@
     if (!/^[A-Z]{4}$/.test(cod)) { avisar('O código da sala tem 4 letras.', true); return; }
     location.hash = '#sala/' + cod;
   });
+  $('#pular').addEventListener('click', pularSolo);
   $('#proxima').addEventListener('click', novoParSolo);
   $('#sair-sala').addEventListener('click', sairSala);
   $('#convidar').addEventListener('click', convidar);

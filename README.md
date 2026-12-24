@@ -8,6 +8,7 @@ Você prefere isso ou aquilo? Site estático (GitHub Pages) com banco no Supabas
   quão boa ou quão ruim), mais as que a galera sugerir no próprio jogo.
 - **Pareamento**: sorteia a opção A e procura uma B de peso parecido, para o dilema
   ficar difícil (dá para desligar e jogar no aleatório puro).
+  No jogo solo, "Pular" troca o par sem votar e sem mexer nas notas.
 - **Três jogos**: boa ou boa, ruim ou ruim, e boa com ruim (cada lado vem com um
   prêmio e um castigo).
 - **As notas aprendem com os votos** (modelo de Bradley-Terry):
