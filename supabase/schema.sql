@@ -51,6 +51,7 @@ create table public.salas (
   total_rodadas  integer not null default 10 check (total_rodadas between 3 and 30),
   inicio_partida integer not null default 1,     -- 1ª rodada da partida atual
   encerrada      boolean not null default false, -- partida acabou: todo mundo vê o resultado
+  puladas        integer not null default 0,     -- rodadas puladas na partida atual, que não contam no total
   atualizada_em  timestamptz not null default now(),
   criada_em      timestamptz not null default now()
 );
@@ -60,6 +61,7 @@ create table public.sala_jogadores (
   jogador   text not null,
   visto_em  timestamptz not null default now(),
   aparelho  text,                                -- quem é dono do nome (código sorteado no navegador)
+  entrou_em timestamptz not null default now(),  -- quem está há mais tempo assume se o anfitrião sai
   primary key (sala, jogador)
 );
 
@@ -69,6 +71,7 @@ create table public.sala_rodadas (
   rodada   integer not null,
   opcao_a  jsonb not null,
   opcao_b  jsonb not null,
+  pulada   boolean not null default false,       -- fica fora do resultado
   primary key (sala, rodada)
 );
 
@@ -457,6 +460,41 @@ end $$;
 -- Salas (vários celulares no mesmo dilema)
 -- ---------------------------------------------------------------------------
 
+-- Quem comanda a sala: quem criou. Se essa pessoa sumir por 45 segundos, assume quem
+-- está presente há mais tempo, até ela voltar.
+create function public._comandante(p_codigo text)
+returns text language sql stable set search_path = '' as $$
+  select coalesce(
+    (select j.jogador from public.sala_jogadores j
+      where j.sala = s.codigo and j.visto_em > now() - interval '45 seconds'
+      order by j.jogador = s.anfitriao desc, j.entrou_em, j.jogador limit 1),
+    s.anfitriao)
+    from public.salas s where s.codigo = p_codigo
+$$;
+
+-- Só quem comanda revela, pula, passa a rodada, troca de jogo ou encerra. Sem o aparelho
+-- (página aberta antes desta regra existir), vale como antes: qualquer pessoa pode.
+create function public._exigir_comando(p_codigo text, p_aparelho text)
+returns void language plpgsql set search_path = '' as $$
+declare
+  apar text := public._aparelho(p_aparelho);
+begin
+  if apar is null then
+    return;
+  end if;
+  update public.sala_jogadores set visto_em = now() where sala = p_codigo and aparelho = apar;
+  if not exists (select 1 from public.sala_jogadores j
+                  where j.sala = p_codigo and j.jogador = public._comandante(p_codigo)
+                    and (j.aparelho is null or j.aparelho = apar)) then
+    raise exception 'só quem comanda';
+  end if;
+end $$;
+
+revoke execute on function public._comandante(text) from public, anon, authenticated;
+revoke execute on function public._exigir_comando(text, text) from public, anon, authenticated;
+
+-- Além de devolver o estado, revela a rodada quando todos os presentes já votaram. Como
+-- todo celular consulta a sala, quem fecha o jogo sem votar não prende a rodada.
 create function public.estado_sala(p_codigo text, p_jogador text default null)
 returns jsonb language plpgsql security definer set search_path = '' as $$
 declare
@@ -470,11 +508,23 @@ begin
     update public.sala_jogadores set visto_em = now()
      where sala = s.codigo and jogador = public._nome(p_jogador);
   end if;
+  if s.rodada > 0 and not s.revelada
+     and exists (select 1 from public.sala_votos v where v.sala = s.codigo and v.rodada = s.rodada)
+     and not exists (
+       select 1 from public.sala_jogadores j
+        where j.sala = s.codigo and j.visto_em > now() - interval '45 seconds'
+          and not exists (select 1 from public.sala_votos v
+                           where v.sala = s.codigo and v.rodada = s.rodada and v.jogador = j.jogador)) then
+    update public.salas set revelada = true, atualizada_em = now()
+     where codigo = s.codigo and rodada = s.rodada;
+    select * into s from public.salas where codigo = s.codigo;
+  end if;
   return jsonb_build_object(
     'codigo', s.codigo, 'modo', s.modo, 'familia', s.familia, 'anfitriao', s.anfitriao,
     'rodada', s.rodada, 'opcao_a', s.opcao_a, 'opcao_b', s.opcao_b,
     'revelada', s.revelada, 'p_a', s.p_a,
     'total_rodadas', s.total_rodadas, 'inicio_partida', s.inicio_partida, 'encerrada', s.encerrada,
+    'puladas', s.puladas, 'comanda', public._comandante(s.codigo),
     'jogadores', coalesce((select jsonb_agg(jsonb_build_object(
                      'nome', j.jogador, 'ativo', j.visto_em > now() - interval '45 seconds') order by j.jogador)
                    from public.sala_jogadores j where j.sala = s.codigo), '[]'::jsonb),
@@ -551,23 +601,18 @@ begin
   if not found then
     return public.estado_sala(s.codigo);
   end if;
-  -- Se só faltava essa pessoa votar, a rodada se revela (os votos dados continuam valendo).
-  if s.rodada > 0 and not s.revelada
-     and exists (select 1 from public.sala_votos v where v.sala = s.codigo and v.rodada = s.rodada)
-     and not exists (
-       select 1 from public.sala_jogadores j
-        where j.sala = s.codigo and j.visto_em > now() - interval '45 seconds'
-          and not exists (select 1 from public.sala_votos v
-                           where v.sala = s.codigo and v.rodada = s.rodada and v.jogador = j.jogador)) then
-    update public.salas set revelada = true, atualizada_em = now() where codigo = s.codigo;
-  end if;
+  -- Quem comandava e saiu passa a sala para quem está há mais tempo.
+  update public.salas set anfitriao = coalesce(
+      (select j.jogador from public.sala_jogadores j where j.sala = s.codigo
+        order by j.visto_em > now() - interval '45 seconds' desc, j.entrou_em, j.jogador limit 1), anfitriao)
+   where codigo = s.codigo and anfitriao = public._nome(p_jogador);
   return public.estado_sala(s.codigo);
 end $$;
 
--- Só avança se ninguém avançou antes (p_rodada é a rodada que o cliente estava vendo)
+-- Só avança a partir de uma rodada revelada, se ninguém avançou antes (p_rodada é a rodada que o cliente estava vendo)
 -- e se a partida ainda não chegou ao total de rodadas.
 -- p_a/p_b vão qualificados com o nome da função porque salas também tem a coluna p_a.
-create function public.nova_rodada(p_codigo text, p_rodada integer, p_a jsonb, p_b jsonb)
+create function public.nova_rodada(p_codigo text, p_rodada integer, p_a jsonb, p_b jsonb, p_aparelho text default null)
 returns jsonb language plpgsql security definer set search_path = '' as $$
 declare
   s public.salas;
@@ -576,9 +621,10 @@ begin
   if not found then
     return null;
   end if;
+  perform public._exigir_comando(s.codigo, p_aparelho);
   if s.rodada = p_rodada
      and not s.encerrada
-     and (s.rodada = 0 or s.rodada - s.inicio_partida + 1 < s.total_rodadas)
+     and (s.rodada = 0 or (s.revelada and s.rodada - s.inicio_partida + 1 - s.puladas < s.total_rodadas))
      and public._opcao_valida(s.modo, (nova_rodada.p_a->>'boa')::bigint, (nova_rodada.p_a->>'ruim')::bigint)
      and public._opcao_valida(s.modo, (nova_rodada.p_b->>'boa')::bigint, (nova_rodada.p_b->>'ruim')::bigint) then
     perform public._limitar('rodada', 600, '1 hour');
@@ -592,24 +638,31 @@ begin
   return public.estado_sala(s.codigo);
 end $$;
 
--- Começa uma partida (na sala nova ou depois do resultado), com o número de rodadas escolhido.
-create function public.nova_partida(p_codigo text, p_rodada integer, p_total integer, p_a jsonb, p_b jsonb)
+-- Começa uma partida com o número de rodadas escolhido. Com p_modo, troca o jogo da sala, e
+-- vale também no meio de uma partida, que fica para trás.
+create function public.nova_partida(p_codigo text, p_rodada integer, p_total integer, p_a jsonb, p_b jsonb,
+  p_modo text default null, p_aparelho text default null)
 returns jsonb language plpgsql security definer set search_path = '' as $$
 declare
   s public.salas;
+  modo_novo text;
 begin
   select * into s from public.salas where codigo = upper(p_codigo) for update;
   if not found then
     return null;
   end if;
+  modo_novo := coalesce(p_modo, s.modo);
+  perform public._exigir_comando(s.codigo, p_aparelho);
   if s.rodada = p_rodada
-     and (s.rodada = 0 or s.encerrada)
+     and (s.rodada = 0 or s.encerrada or p_modo is not null)
+     and modo_novo in ('boas', 'ruins', 'misto')
      and p_total between 3 and 30
-     and public._opcao_valida(s.modo, (nova_partida.p_a->>'boa')::bigint, (nova_partida.p_a->>'ruim')::bigint)
-     and public._opcao_valida(s.modo, (nova_partida.p_b->>'boa')::bigint, (nova_partida.p_b->>'ruim')::bigint) then
+     and public._opcao_valida(modo_novo, (nova_partida.p_a->>'boa')::bigint, (nova_partida.p_a->>'ruim')::bigint)
+     and public._opcao_valida(modo_novo, (nova_partida.p_b->>'boa')::bigint, (nova_partida.p_b->>'ruim')::bigint) then
     perform public._limitar('rodada', 600, '1 hour');
     update public.salas
        set rodada = rodada + 1, inicio_partida = rodada + 1, total_rodadas = p_total, encerrada = false,
+           modo = modo_novo, puladas = 0,
            opcao_a = public._opcao(nova_partida.p_a), opcao_b = public._opcao(nova_partida.p_b),
            revelada = false, p_a = null, atualizada_em = now()
      where codigo = s.codigo;
@@ -619,8 +672,36 @@ begin
   return public.estado_sala(s.codigo);
 end $$;
 
+-- Troca o dilema de uma rodada ainda não revelada. A pulada ganha outro número de rodada, para
+-- um voto atrasado nela não cair no dilema novo, mas não conta no total nem no resultado.
+create function public.pular_rodada(p_codigo text, p_rodada integer, p_a jsonb, p_b jsonb, p_aparelho text)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  s public.salas;
+begin
+  select * into s from public.salas where codigo = upper(p_codigo) for update;
+  if not found then
+    return null;
+  end if;
+  perform public._exigir_comando(s.codigo, p_aparelho);
+  if s.rodada = p_rodada and s.rodada > 0 and not s.revelada and not s.encerrada
+     and public._opcao_valida(s.modo, (pular_rodada.p_a->>'boa')::bigint, (pular_rodada.p_a->>'ruim')::bigint)
+     and public._opcao_valida(s.modo, (pular_rodada.p_b->>'boa')::bigint, (pular_rodada.p_b->>'ruim')::bigint) then
+    perform public._limitar('rodada', 600, '1 hour');
+    update public.sala_rodadas set pulada = true where sala = s.codigo and rodada = s.rodada;
+    update public.salas
+       set rodada = rodada + 1, puladas = puladas + 1,
+           opcao_a = public._opcao(pular_rodada.p_a), opcao_b = public._opcao(pular_rodada.p_b),
+           p_a = null, atualizada_em = now()
+     where codigo = s.codigo;
+    insert into public.sala_rodadas (sala, rodada, opcao_a, opcao_b)
+    values (s.codigo, s.rodada + 1, public._opcao(pular_rodada.p_a), public._opcao(pular_rodada.p_b));
+  end if;
+  return public.estado_sala(s.codigo);
+end $$;
+
 -- Voto dentro da sala: vale um por jogador por rodada, conta também no placar geral,
--- e a rodada se revela sozinha quando todos os presentes votaram. Depois de revelada
+-- e a rodada se revela sozinha quando todos os presentes votaram (estado_sala). Depois de revelada
 -- a rodada não aceita mais voto.
 create function public.votar_sala(p_codigo text, p_rodada integer, p_jogador text, p_escolha text, p_aparelho text default null)
 returns jsonb language plpgsql security definer set search_path = '' as $$
@@ -648,31 +729,28 @@ begin
                       (s.opcao_b->>'boa')::bigint, (s.opcao_b->>'ruim')::bigint, p_escolha, nome, s.codigo);
     update public.salas set p_a = coalesce(p_a, (r->>'p_a')::double precision), atualizada_em = now()
      where codigo = s.codigo;
-    if not exists (
-         select 1 from public.sala_jogadores j
-          where j.sala = s.codigo and j.visto_em > now() - interval '45 seconds'
-            and not exists (select 1 from public.sala_votos v
-                             where v.sala = s.codigo and v.rodada = s.rodada and v.jogador = j.jogador)) then
-      update public.salas set revelada = true where codigo = s.codigo;
-    end if;
   end if;
   return public.estado_sala(s.codigo, nome);
 end $$;
 
-create function public.revelar(p_codigo text, p_rodada integer)
-returns jsonb language sql security definer set search_path = '' as $$
+create function public.revelar(p_codigo text, p_rodada integer, p_aparelho text default null)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+begin
+  perform public._exigir_comando(upper(p_codigo), p_aparelho);
   update public.salas set revelada = true, atualizada_em = now()
    where codigo = upper(p_codigo) and rodada = p_rodada;
-  select public.estado_sala(p_codigo);
-$$;
+  return public.estado_sala(p_codigo);
+end $$;
 
 -- Fecha a partida depois de uma rodada revelada: todo mundo vai para o resultado.
-create function public.encerrar(p_codigo text, p_rodada integer)
-returns jsonb language sql security definer set search_path = '' as $$
+create function public.encerrar(p_codigo text, p_rodada integer, p_aparelho text default null)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+begin
+  perform public._exigir_comando(upper(p_codigo), p_aparelho);
   update public.salas set encerrada = true, atualizada_em = now()
    where codigo = upper(p_codigo) and rodada = p_rodada and rodada > 0 and revelada;
-  select public.estado_sala(p_codigo);
-$$;
+  return public.estado_sala(p_codigo);
+end $$;
 
 -- Rodadas da partida atual com os votos na ordem em que chegaram (a rodada em
 -- andamento só entra depois de revelada).
@@ -687,5 +765,6 @@ returns jsonb language sql stable security definer set search_path = '' as $$
     join public.sala_rodadas r on r.sala = s.codigo
    where s.codigo = upper(p_codigo)
      and r.rodada >= s.inicio_partida
+     and not r.pulada
      and (r.rodada < s.rodada or s.revelada)
 $$;

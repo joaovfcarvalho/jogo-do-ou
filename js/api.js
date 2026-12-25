@@ -65,22 +65,28 @@
     estadoSala: function (codigo, jogador) {
       return rpc('estado_sala', { p_codigo: codigo, p_jogador: jogador });
     },
-    novaRodada: function (codigo, rodada, a, b) {
-      return rpc('nova_rodada', { p_codigo: codigo, p_rodada: rodada, p_a: a, p_b: b });
+    // Revelar, pular, avançar, trocar de jogo e encerrar: o banco só aceita de quem comanda a sala.
+    novaRodada: function (codigo, rodada, a, b, aparelho) {
+      return rpc('nova_rodada', { p_codigo: codigo, p_rodada: rodada, p_a: a, p_b: b, p_aparelho: aparelho });
+    },
+    pularRodada: function (codigo, rodada, a, b, aparelho) {
+      return rpc('pular_rodada', { p_codigo: codigo, p_rodada: rodada, p_a: a, p_b: b, p_aparelho: aparelho });
     },
     votarSala: function (codigo, rodada, jogador, escolha, aparelho) {
       return rpc('votar_sala', {
         p_codigo: codigo, p_rodada: rodada, p_jogador: jogador, p_escolha: escolha, p_aparelho: aparelho
       });
     },
-    revelar: function (codigo, rodada) {
-      return rpc('revelar', { p_codigo: codigo, p_rodada: rodada });
+    revelar: function (codigo, rodada, aparelho) {
+      return rpc('revelar', { p_codigo: codigo, p_rodada: rodada, p_aparelho: aparelho });
     },
-    novaPartida: function (codigo, rodada, total, a, b) {
-      return rpc('nova_partida', { p_codigo: codigo, p_rodada: rodada, p_total: total, p_a: a, p_b: b });
+    novaPartida: function (codigo, rodada, modo, total, a, b, aparelho) {
+      return rpc('nova_partida', {
+        p_codigo: codigo, p_rodada: rodada, p_modo: modo, p_total: total, p_a: a, p_b: b, p_aparelho: aparelho
+      });
     },
-    encerrar: function (codigo, rodada) {
-      return rpc('encerrar', { p_codigo: codigo, p_rodada: rodada });
+    encerrar: function (codigo, rodada, aparelho) {
+      return rpc('encerrar', { p_codigo: codigo, p_rodada: rodada, p_aparelho: aparelho });
     },
     resultadoSala: function (codigo) {
       return rpc('resultado_sala', { p_codigo: codigo });

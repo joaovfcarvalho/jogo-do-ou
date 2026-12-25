@@ -288,7 +288,35 @@
     };
   }
 
-  var api = { calcular: calcular, hash: hash, PREVISOES: PREVISOES };
+  // ---------------------------------------------------------------- frases da rodada
+
+  function juntar(nomes) {
+    if (nomes.length < 2) return nomes.join('');
+    return nomes.slice(0, -1).join(', ') + ' e ' + nomes[nomes.length - 1];
+  }
+
+  // Quem ainda não votou, com a própria pessoa primeiro. Muita gente vira "e mais 3".
+  function quemFalta(nomes, eu) {
+    if (!nomes.length) return '';
+    var lista = nomes.filter(function (n) { return n !== eu; });
+    if (lista.length < nomes.length) lista.unshift('você');
+    if (lista.length > 4) lista = lista.slice(0, 3).concat('mais ' + (lista.length - 3));
+    return (nomes.length === 1 ? 'Falta ' : 'Faltam ') + juntar(lista) + '.';
+  }
+
+  // O resumo de uma rodada revelada.
+  function fraseDaRodada(nomesA, nomesB) {
+    var a = nomesA.length, b = nomesB.length;
+    if (a + b === 0) return 'Ninguém votou nesta rodada.';
+    if (a + b === 1) return 'Só um voto nesta rodada.';
+    if (!a || !b) return 'Todo mundo junto nessa.';
+    if (a === b) return 'Mesa rachada: ' + a + ' a ' + b + '.';
+    var menor = a < b ? nomesA : nomesB;
+    if (menor.length === 1) return 'Só ' + menor[0] + ' foi contra a mesa.';
+    return 'Deu ' + Math.max(a, b) + ' a ' + Math.min(a, b) + '.';
+  }
+
+  var api = { quemFalta: quemFalta, fraseDaRodada: fraseDaRodada, calcular: calcular, hash: hash, PREVISOES: PREVISOES };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else raiz.Resultado = api;
 })(this);
