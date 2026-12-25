@@ -17,12 +17,14 @@
     carregado: null,
     recentes: [],
     // solo
-    modo: 'boas', par: null, votando: false, votado: false,
+    modo: ler('modo', 'boas'), par: null, votando: false, votado: false,
     // sala
     dia: null,
     rodadas: ler('rodadas', 10),
     sala: null, salaCodigo: null, salaTimer: null, salaOcupada: false,
-    salaRodada: -1, salaRevelada: false, salaMeuVoto: null, salaPar: null, salaFim: null
+    salaRodada: -1, salaRevelada: false, salaMeuVoto: null, salaFim: null,
+    // o que quem comanda escolheu para a próxima partida, e se está com essa tela aberta
+    salaModo: null, salaTrocando: false
   };
 
   // ---------------------------------------------------------------- utilitários
@@ -64,6 +66,7 @@
   // O banco limita o uso por rede; nesse caso conferir a internet não resolve.
   function explicar(e, padrao) {
     if (/muitas tentativas/.test(e.message)) return 'Muita coisa em pouco tempo nesta rede. Tente de novo mais tarde.';
+    if (/só quem comanda/.test(e.message)) return 'Agora quem comanda a sala é outra pessoa.';
     if (/sala cheia/.test(e.message)) return 'Esta sala está cheia. Crie outra.';
     return padrao;
   }
@@ -101,6 +104,19 @@
       return { boa: o.boa != null ? Number(o.boa) : null, ruim: o.ruim != null ? Number(o.ruim) : null };
     }
     return { a: ids(opcaoA), b: ids(opcaoB) };
+  }
+
+  // Botões lado a lado em que só um fica marcado.
+  function marcarSegmento(sel, valor) {
+    document.querySelectorAll(sel + ' button').forEach(function (b) {
+      b.setAttribute('aria-pressed', String(b.dataset.valor === String(valor)));
+    });
+  }
+
+  function ligarSegmento(sel, aoEscolher) {
+    document.querySelectorAll(sel + ' button').forEach(function (b) {
+      b.addEventListener('click', function () { aoEscolher(b.dataset.valor); });
+    });
   }
 
   // Versão do estado da sala, para ignorar respostas que chegam fora de ordem.
@@ -195,16 +211,19 @@
     });
   }
 
-  // info: { pctA, escolha, nomesA, nomesB }
+  // info: { pctA, escolha } e, na sala, { nomesA, nomesB }: aí mostra quem foi em cada lado.
   function revelarDilema(container, info) {
     var botoes = container.querySelectorAll('.opcao');
     botoes.forEach(function (b) {
       var lado = b.dataset.lado;
       var p = lado === 'a' ? info.pctA : 1 - info.pctA;
       b.style.setProperty('--pct', p.toFixed(3));
-      b.querySelector('.opcao-pct').textContent = pct(p);
       var nomes = lado === 'a' ? info.nomesA : info.nomesB;
-      b.querySelector('.opcao-nomes').textContent = nomes && nomes.length ? nomes.join(', ') : '';
+      b.querySelector('.opcao-pct').textContent = nomes ? '' : pct(p);
+      var caixa = b.querySelector('.opcao-nomes');
+      caixa.innerHTML = '';
+      if (nomes) caixa.appendChild(el('span', 'opcao-votos', nomes.length));
+      (nomes || []).forEach(function (n) { caixa.appendChild(el('span', 'opcao-nome', n)); });
       b.setAttribute('aria-disabled', 'true');
     });
     if (info.escolha) marcarEscolha(container, info.escolha);
@@ -221,13 +240,14 @@
   function mostrar(nome) {
     TELAS.forEach(function (t) { $('#tela-' + t).hidden = t !== nome; });
     if (nome !== 'sala') pararSala();
+    document.body.classList.toggle('na-sala', nome === 'sala');
     window.scrollTo(0, 0);
   }
 
   function rota() {
     var h = decodeURIComponent(location.hash.replace(/^#/, ''));
     var partes = h.split('/');
-    if (partes[0] === 'jogo' && MODOS[partes[1]]) return abrirJogo(partes[1]);
+    if (partes[0] === 'jogo') return abrirJogo(MODOS[partes[1]] ? partes[1] : estado.modo);
     if (partes[0] === 'sala' && /^[A-Za-z]{4}$/.test(partes[1] || '')) return abrirSala(partes[1].toUpperCase());
     if (partes[0] === 'dia') return abrirDia();
     if (partes[0] === 'ranking') return abrirRanking();
@@ -252,8 +272,9 @@
 
   async function abrirJogo(modo) {
     mostrar('jogo');
-    estado.modo = modo;
-    $('#jogo-modo').textContent = MODOS[modo];
+    estado.modo = MODOS[modo] ? modo : 'boas';
+    gravar('modo', estado.modo);
+    marcarSegmento('#modo-solo', estado.modo);
     $('#dilema-solo').innerHTML = '';
     $('#pular').hidden = true;
     $('#proxima').hidden = true;
@@ -429,32 +450,29 @@
 
   // ---------------------------------------------------------------- sala
 
-  // Quem chega pelo convite sem nome (ou com um nome já usado na sala) escolhe um aqui.
+  // Quem cria a sala ou chega pelo convite sem nome (ou com um já usado) escolhe um aqui.
+  // Sem código, é para criar.
   function pedirNome(codigo, motivo) {
     mostrar('entrar');
     estado.salaPendente = codigo;
-    $('#titulo-entrar').textContent = 'Entrar na sala ' + codigo;
+    $('#titulo-entrar').textContent = codigo ? 'Entrar na sala ' + codigo : 'Criar sala';
+    $('#botao-entrar').textContent = codigo ? 'Entrar na sala' : 'Criar sala';
     $('#entrar-motivo').textContent = motivo || 'Escreva seu nome para a galera saber quem é você.';
     $('#nome-entrar').value = estado.jogador;
     $('#nome-entrar').focus();
   }
 
   async function criarSala() {
-    salvarNome();
-    if (!estado.jogador) {
-      avisar('Antes, escreva seu nome no jogo.', true);
-      $('#nome').focus();
-      return;
-    }
-    var botao = $('#criar-sala');
-    botao.disabled = true;
+    if (!estado.jogador) { pedirNome(null); return; }
+    var botoes = [$('#jogar-galera'), $('#botao-entrar')];
+    botoes.forEach(function (b) { b.disabled = true; });
     try {
-      var st = await Api.criarSala($('#modo-sala').value, estado.familia, estado.jogador, estado.aparelho);
+      var st = await Api.criarSala(estado.modo, estado.familia, estado.jogador, estado.aparelho);
       location.hash = '#sala/' + st.codigo;
     } catch (e) {
       avisar(explicar(e, 'Não deu para criar a sala. Confira a internet e tente de novo.'), true);
     } finally {
-      botao.disabled = false;
+      botoes.forEach(function (b) { b.disabled = false; });
     }
   }
 
@@ -466,10 +484,13 @@
     estado.salaMeuVoto = null;
     estado.salaVersao = -1;
     estado.salaFim = null;
-    $('#sala-total').value = String(estado.rodadas);
+    estado.sala = null;
+    estado.salaModo = null;
+    estado.salaTrocando = false;
     $('#sala-codigo').textContent = 'Sala ' + codigo;
     $('#dilema-sala').innerHTML = '';
-    $('#resultado-sala').textContent = 'Entrando na sala…';
+    esconderControles();
+    escreverPe('Entrando na sala…');
     try {
       await carregar();
       var st = await Api.entrarSala(codigo, estado.jogador, estado.aparelho);
@@ -482,18 +503,32 @@
       await aplicarSala(st);
       pararSala();
       estado.salaTimer = setInterval(consultarSala, INTERVALO_SALA);
+      manterAcesa();
     } catch (e) {
       if (nomeEmUso(e)) {
         pedirNome(codigo, 'Já tem ' + estado.jogador + ' nesta sala. Escolha outro nome.');
         return;
       }
-      $('#resultado-sala').textContent = explicar(e, 'Não deu para entrar na sala. Confira a internet e abra o link de novo.');
+      escreverPe(explicar(e, 'Não deu para entrar na sala. Confira a internet e abra o link de novo.'));
     }
   }
 
   function pararSala() {
     if (estado.salaTimer) clearInterval(estado.salaTimer);
     estado.salaTimer = null;
+    if (telaAcesa) telaAcesa.release().catch(function () { /* já apagou */ });
+    telaAcesa = null;
+  }
+
+  // Na sala a tela não apaga sozinha: celular apagado conta como ausente depois de 45
+  // segundos. Onde o navegador não tem isso, o jogo segue igual.
+  var telaAcesa = null;
+  async function manterAcesa() {
+    if (!navigator.wakeLock || document.hidden) return;
+    try {
+      var trava = await navigator.wakeLock.request('screen');
+      if (estado.salaTimer) telaAcesa = trava; else trava.release();
+    } catch (e) { /* bateria fraca ou sem permissão */ }
   }
 
   async function consultarSala() {
@@ -509,89 +544,132 @@
     }
   }
 
+  function escreverPe(texto) {
+    var pe = $('#resultado-sala');
+    if (pe.textContent !== texto) pe.textContent = texto; // sem repetir para o leitor de tela
+  }
+
+  var CONTROLES = ['#sala-comecar', '#sala-de-novo', '#sala-proxima', '#sala-ver',
+    '#sala-pular', '#sala-revelar', '#sala-terminar', '#trocar-jogo', '#voltar-partida'];
+
+  function esconderControles() {
+    CONTROLES.concat('#sala-espera', '#sala-fim').forEach(function (s) { $(s).hidden = true; });
+    $('#sair-sala').hidden = false;
+  }
+
   async function aplicarSala(st) {
     if (versaoSala(st) < estado.salaVersao) return;
+    var antes = estado.sala;
+    if (st.rodada !== estado.salaRodada && st.rodada > 0) {
+      // Alguém pode ter sugerido alternativas depois que esta tela carregou.
+      var ids = idsDoPar(parDaSala(st.opcao_a, st.opcao_b));
+      if (ids.some(function (id) { return !estado.porId.has(id); })) await carregar(true);
+    }
     estado.salaVersao = versaoSala(st);
     estado.sala = st;
+    if (antes) avisarMudancas(antes, st);
+    if (st.rodada !== estado.salaRodada) novaRodadaNaTela(st);
+    desenharSala();
+  }
+
+  // O que mudou por decisão de outra pessoa e não dá para entender só olhando a tela.
+  function avisarMudancas(antes, st) {
+    if (st.comanda !== antes.comanda && st.comanda === estado.jogador) avisar('Agora você comanda a sala.');
+    if (st.comanda === estado.jogador) return;
+    if (antes.rodada === 0 && st.rodada > 0) avisar('Valendo: ' + MODOS[st.modo] + '.');
+    else if (st.modo !== antes.modo) avisar(st.comanda + ' trocou o jogo: ' + MODOS[st.modo] + '.');
+    else if (st.puladas > antes.puladas) avisar(st.comanda + ' pulou o dilema.');
+  }
+
+  function novaRodadaNaTela(st) {
+    estado.salaRodada = st.rodada;
+    estado.salaRevelada = false;
+    estado.salaMeuVoto = null;
+    estado.salaTrocando = false;
+    if (st.rodada === 0) return;
+    var par = parDaSala(st.opcao_a, st.opcao_b);
+    lembrar(par);
+    montarDilema($('#dilema-sala'), st.modo, par, escolherSala);
+    window.scrollTo(0, 0);
+  }
+
+  function desenharSala() {
+    var st = estado.sala;
+    var comando = st.comanda === estado.jogador;
     var votaram = new Set(st.votos.map(function (v) { return v.jogador; }));
     estado.salaJaVotei = votaram.has(estado.jogador);
+    if (!comando) estado.salaTrocando = false;
 
+    var inicio = st.rodada === 0;
+    var fim = !inicio && st.encerrada;
+    var escolhendo = inicio || estado.salaTrocando;
+    var jogando = !escolhendo && !fim;
+    var n = st.rodada - st.inicio_partida + 1 - st.puladas;
+    var ultima = n >= st.total_rodadas;
+
+    esconderControles();
+    $('#sala-codigo').textContent = escolhendo ? (comando ? 'Você comanda' : st.comanda + ' comanda')
+      : 'Sala ' + st.codigo + (fim ? '' : ' · ' + n + ' de ' + st.total_rodadas);
+    $('#sair-sala').hidden = comando && !inicio && !fim && !estado.salaTrocando;
+    $('#trocar-jogo').hidden = !comando || escolhendo;
+    $('#voltar-partida').hidden = !estado.salaTrocando;
+    $('#sala-espera').hidden = !escolhendo;
+    $('#sala-fim').hidden = !fim || escolhendo;
+    $('#dilema-sala').hidden = !jogando;
+
+    if (escolhendo) {
+      desenharEspera(st, comando);
+      $('#sala-comecar').hidden = !comando;
+      escreverPe(!comando ? 'Esperando ' + st.comanda + ' começar.'
+        : inicio ? 'Comece quando todo mundo chegar.'
+        : fim ? '' : 'A partida atual para aqui, sem resultado.');
+    } else if (fim) {
+      $('#sala-de-novo').hidden = !comando;
+      escreverPe(comando ? '' : st.comanda + ' começa a próxima.');
+      mostrarFim(st);
+    } else if (st.revelada) {
+      var frase = revelarNaSala(st);
+      escreverPe(frase + (comando ? '' : ' ' + st.comanda + (ultima ? ' mostra o resultado.' : ' passa para a próxima.')));
+      $('#sala-proxima').hidden = !comando || ultima;
+      $('#sala-ver').hidden = !comando || !ultima;
+      $('#sala-terminar').hidden = !comando || ultima;
+    } else {
+      var faltam = st.jogadores.filter(function (j) { return j.ativo && !votaram.has(j.nome); });
+      escreverPe(Resultado.quemFalta(faltam.map(function (j) { return j.nome; }), estado.jogador));
+      $('#sala-pular').hidden = !comando;
+      $('#sala-revelar').hidden = !comando || !st.votos.length;
+    }
+  }
+
+  function desenharEspera(st, comando) {
+    $('#espera-codigo').textContent = st.codigo;
+    $('#sala-chegaram').textContent = 'Na sala: ' + st.jogadores.filter(function (j) { return j.ativo; }).length;
     var lista = $('#sala-jogadores');
     lista.innerHTML = '';
-    st.jogadores.forEach(function (j) {
-      var li = el('li', null, j.nome);
-      if (votaram.has(j.nome)) li.classList.add('votou');
-      if (!j.ativo) li.classList.add('ausente');
-      lista.appendChild(li);
-    });
+    st.jogadores.forEach(function (j) { lista.appendChild(el('li', j.ativo ? null : 'ausente', j.nome)); });
+    $('#sala-config').hidden = !comando;
+    marcarSegmento('#sala-modo', estado.salaModo || st.modo);
+    marcarSegmento('#sala-total', estado.rodadas);
+  }
 
-    var espera = st.rodada === 0;
-    var fim = !espera && !!st.encerrada;
-    var n = st.rodada - st.inicio_partida + 1;
-    var ultima = n >= st.total_rodadas;
-    $('#sala-codigo').textContent = 'Sala ' + st.codigo + (espera || fim ? '' : ' · ' + n + ' de ' + st.total_rodadas);
-    $('#sala-espera').hidden = !espera;
-    $('#espera-codigo').textContent = st.codigo;
-    $('#sala-fim').hidden = !fim;
-    $('#dilema-sala').hidden = espera || fim;
-    $('#sala-total-campo').hidden = !(espera || fim);
-    $('#sala-comecar').hidden = !espera;
-    $('#sala-de-novo').hidden = !fim;
-    if (espera || fim) {
-      ['#sala-revelar', '#sala-proxima', '#sala-ver', '#sala-terminar'].forEach(function (s) { $(s).hidden = true; });
-      $('#resultado-sala').textContent = espera ? 'Jogo: ' + MODOS[st.modo] + (st.familia ? ', modo família.' : '.') : '';
-      if (fim) await mostrarFim(st);
-      return;
+  // Mostra os votos (uma vez por rodada) e devolve a frase da rodada.
+  function revelarNaSala(st) {
+    function quem(lado) {
+      return st.votos.filter(function (v) { return v.escolha === lado; }).map(function (v) { return v.jogador; });
     }
-
-    if (st.rodada !== estado.salaRodada) {
-      var par = parDaSala(st.opcao_a, st.opcao_b);
-      // Alguém pode ter sugerido alternativas depois que esta tela carregou.
-      if (idsDoPar(par).some(function (id) { return !estado.porId.has(id); })) await carregar(true);
-      estado.salaRodada = st.rodada;
-      estado.salaRevelada = false;
-      estado.salaMeuVoto = null;
-      estado.salaPar = par;
-      lembrar(par);
-      montarDilema($('#dilema-sala'), st.modo, par, escolherSala);
-    }
-
-    if (st.revelada && !estado.salaRevelada) {
+    var nomesA = quem('a'), nomesB = quem('b'), total = nomesA.length + nomesB.length;
+    if (!estado.salaRevelada) {
       estado.salaRevelada = true;
-      var nomesA = st.votos.filter(function (v) { return v.escolha === 'a'; }).map(function (v) { return v.jogador; });
-      var nomesB = st.votos.filter(function (v) { return v.escolha === 'b'; }).map(function (v) { return v.jogador; });
-      var total = nomesA.length + nomesB.length;
-      var meu = st.votos.filter(function (v) { return v.jogador === estado.jogador; })[0];
       // Só marca o voto que o banco contou: o que chega depois de revelar não vale.
+      var meu = st.votos.filter(function (v) { return v.jogador === estado.jogador; })[0];
       marcarEscolha($('#dilema-sala'), null);
       revelarDilema($('#dilema-sala'), {
         pctA: total ? nomesA.length / total : 0.5,
         escolha: meu && meu.escolha, nomesA: nomesA, nomesB: nomesB
       });
-      var par = estado.salaPar;
-      var res = $('#resultado-sala');
-      res.innerHTML = '';
-      if (estado.salaMeuVoto && !meu) {
-        res.appendChild(el('p', null, 'Seu voto chegou depois que a rodada foi revelada e não contou.'));
-      }
-      res.appendChild(el('p', null, total === 0 ? 'Ninguém votou nesta rodada.'
-        : nomesA.length === nomesB.length ? 'Empate na mesa, ' + nomesA.length + ' a ' + nomesB.length + '.'
-        : 'A mesa foi de ' + nomeDoLado(par, nomesA.length > nomesB.length ? 'a' : 'b') + ', ' +
-          Math.max(nomesA.length, nomesB.length) + ' a ' + Math.min(nomesA.length, nomesB.length) + '.'));
-      if (st.p_a != null) {
-        var favorito = st.p_a >= 0.5 ? 'a' : 'b';
-        res.appendChild(el('p', null, 'Pelas notas, o jogo esperava ' +
-          pct(favorito === 'a' ? st.p_a : 1 - st.p_a) + ' em ' + nomeDoLado(par, favorito) + '.'));
-      }
-    } else if (!st.revelada) {
-      var ativos = st.jogadores.filter(function (j) { return j.ativo; }).length;
-      $('#resultado-sala').textContent = 'Votaram ' + st.votos.length + ' de ' + Math.max(ativos, st.votos.length) + '.';
+      if (estado.salaMeuVoto && !meu) avisar('Seu voto chegou depois que a rodada foi revelada e não contou.');
     }
-
-    $('#sala-revelar').hidden = st.revelada || st.votos.length === 0;
-    $('#sala-proxima').hidden = !st.revelada || ultima;
-    $('#sala-ver').hidden = !st.revelada || !ultima;
-    $('#sala-terminar').hidden = !st.revelada || ultima;
+    return Resultado.fraseDaRodada(nomesA, nomesB);
   }
 
   // ---------------------------------------------------------------- fim da partida
@@ -690,15 +768,15 @@
     }
   }
 
-  // Sorteia o próximo par e pede ao banco para avançar (próxima rodada ou partida nova).
-  async function avancar(pedir, erro) {
+  // Sorteia um par do modo e manda para o banco (próxima rodada, pular ou partida nova).
+  async function avancar(modo, pedir, erro) {
     var st = estado.sala;
     if (!st) return;
-    var par = Pareamento.proximoPar(st.modo, pool(st.familia), estado.porId, {
+    var par = Pareamento.proximoPar(modo, pool(st.familia), estado.porId, {
       equilibrado: estado.equilibrado, recentes: new Set(estado.recentes)
     });
     if (!par) { avisar('Não há alternativas suficientes neste modo.', true); return; }
-    var botoes = document.querySelectorAll('#tela-sala .acoes-jogo .botao');
+    var botoes = document.querySelectorAll('#sala-pe button');
     botoes.forEach(function (b) { b.disabled = true; });
     try {
       var novo = await pedir(st, par);
@@ -711,39 +789,45 @@
   }
 
   function proximaRodada() {
-    return avancar(function (st, par) { return Api.novaRodada(st.codigo, st.rodada, par.a, par.b); },
-      'Não deu para puxar a próxima. Tente de novo.');
+    return avancar(estado.sala.modo, function (st, par) {
+      return Api.novaRodada(st.codigo, st.rodada, par.a, par.b, estado.aparelho);
+    }, 'Não deu para puxar a próxima. Tente de novo.');
+  }
+
+  function pularRodada() {
+    return avancar(estado.sala.modo, function (st, par) {
+      return Api.pularRodada(st.codigo, st.rodada, par.a, par.b, estado.aparelho);
+    }, 'Não deu para pular. Tente de novo.');
   }
 
   function novaPartida() {
-    var total = Number($('#sala-total').value);
-    estado.rodadas = total;
-    gravar('rodadas', total);
-    return avancar(function (st, par) { return Api.novaPartida(st.codigo, st.rodada, total, par.a, par.b); },
-      'Não deu para começar a partida. Tente de novo.');
+    var modo = estado.salaModo || estado.sala.modo;
+    return avancar(modo, function (st, par) {
+      return Api.novaPartida(st.codigo, st.rodada, modo, estado.rodadas, par.a, par.b, estado.aparelho);
+    }, 'Não deu para começar a partida. Tente de novo.');
   }
 
-  async function encerrarPartida() {
+  // Abre ou fecha a tela de escolher o jogo sem mexer na partida: ela só muda no "Começar".
+  function trocarJogo(abrir) {
+    estado.salaTrocando = abrir;
+    estado.salaModo = null;
+    desenharSala();
+    window.scrollTo(0, 0);
+  }
+
+  async function pedirNaSala(pedir, erro) {
     var st = estado.sala;
     if (!st) return;
     try {
-      var novo = await Api.encerrar(st.codigo, st.rodada);
+      var novo = await pedir(st.codigo, st.rodada, estado.aparelho);
       if (novo) await aplicarSala(novo);
     } catch (e) {
-      avisar('Não deu para encerrar. Tente de novo.', true);
+      avisar(explicar(e, erro), true);
     }
   }
 
-  async function revelarAgora() {
-    var st = estado.sala;
-    if (!st) return;
-    try {
-      var novo = await Api.revelar(st.codigo, st.rodada);
-      if (novo) await aplicarSala(novo);
-    } catch (e) {
-      avisar('Não deu para revelar. Tente de novo.', true);
-    }
-  }
+  function encerrarPartida() { return pedirNaSala(Api.encerrar, 'Não deu para encerrar. Tente de novo.'); }
+  function revelarAgora() { return pedirNaSala(Api.revelar, 'Não deu para revelar. Tente de novo.'); }
 
   // Sai de verdade: o nome some da lista de todo mundo. Sem conexão, fica como ausente.
   function sairSala() {
@@ -835,12 +919,6 @@
     gravar('jogador', estado.jogador);
   }
 
-  document.querySelectorAll('.modo').forEach(function (b) {
-    b.addEventListener('click', function () {
-      salvarNome();
-      location.hash = '#jogo/' + b.dataset.modo;
-    });
-  });
   $('#nome').addEventListener('change', salvarNome);
   $('#form-nome-entrar').addEventListener('submit', function (ev) {
     ev.preventDefault();
@@ -848,11 +926,19 @@
     if (!nome) { avisar('Escreva seu nome para entrar.', true); return; }
     estado.jogador = nome;
     gravar('jogador', nome);
-    abrirSala(estado.salaPendente);
+    if (estado.salaPendente) abrirSala(estado.salaPendente);
+    else criarSala();
   });
   $('#familia').addEventListener('change', function (e) { estado.familia = e.target.checked; gravar('familia', estado.familia); });
   $('#equilibrado').addEventListener('change', function (e) { estado.equilibrado = e.target.checked; gravar('equilibrado', estado.equilibrado); });
-  $('#criar-sala').addEventListener('click', criarSala);
+  $('#jogar-galera').addEventListener('click', function () { salvarNome(); criarSala(); });
+  ligarSegmento('#modo-solo', function (modo) { if (modo !== estado.modo) location.hash = '#jogo/' + modo; });
+  ligarSegmento('#sala-modo', function (modo) { estado.salaModo = modo; marcarSegmento('#sala-modo', modo); });
+  ligarSegmento('#sala-total', function (total) {
+    estado.rodadas = Number(total);
+    gravar('rodadas', estado.rodadas);
+    marcarSegmento('#sala-total', total);
+  });
   $('#form-entrar').addEventListener('submit', function (ev) {
     ev.preventDefault();
     salvarNome();
@@ -871,6 +957,9 @@
   $('#sala-ver').addEventListener('click', encerrarPartida);
   $('#sala-terminar').addEventListener('click', encerrarPartida);
   $('#sala-revelar').addEventListener('click', revelarAgora);
+  $('#sala-pular').addEventListener('click', pularRodada);
+  $('#trocar-jogo').addEventListener('click', function () { trocarJogo(true); });
+  $('#voltar-partida').addEventListener('click', function () { trocarJogo(false); });
   $('#form-sugerir').addEventListener('submit', enviarSugestao);
 
   // Teclado no jogo solo: A/B ou setas para escolher, Enter para a próxima.
@@ -886,7 +975,9 @@
   });
 
   document.addEventListener('visibilitychange', function () {
-    if (!document.hidden && estado.salaTimer) consultarSala();
+    if (document.hidden || !estado.salaTimer) return;
+    consultarSala();
+    manterAcesa();
   });
 
   window.addEventListener('hashchange', rota);

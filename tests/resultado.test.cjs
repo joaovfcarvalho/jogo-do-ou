@@ -113,3 +113,20 @@ test('sem texto da alternativa, a previsão não cita a escolha', () => {
 test('partida vazia não quebra', () => {
   assert.deepStrictEqual(R.calcular([], {}), { rodadas: 0, jogadores: [], destaques: [] });
 });
+
+test('quem falta votar: a própria pessoa primeiro, e muita gente vira um número', () => {
+  assert.equal(R.quemFalta([], 'Ana'), '');
+  assert.equal(R.quemFalta(['Bia'], 'Ana'), 'Falta Bia.');
+  assert.equal(R.quemFalta(['Ana'], 'Ana'), 'Falta você.');
+  assert.equal(R.quemFalta(['Bia', 'Ana', 'Caio'], 'Ana'), 'Faltam você, Bia e Caio.');
+  assert.equal(R.quemFalta(['A', 'B', 'C', 'D', 'E', 'F'], 'Ana'), 'Faltam A, B, C e mais 3.');
+});
+
+test('frase da rodada', () => {
+  assert.equal(R.fraseDaRodada([], []), 'Ninguém votou nesta rodada.');
+  assert.equal(R.fraseDaRodada(['A'], []), 'Só um voto nesta rodada.');
+  assert.equal(R.fraseDaRodada(['A', 'B'], []), 'Todo mundo junto nessa.');
+  assert.equal(R.fraseDaRodada(['A'], ['B']), 'Mesa rachada: 1 a 1.');
+  assert.equal(R.fraseDaRodada(['A', 'B'], ['C']), 'Só C foi contra a mesa.');
+  assert.equal(R.fraseDaRodada(['A', 'B', 'C'], ['D', 'E']), 'Deu 3 a 2.');
+});

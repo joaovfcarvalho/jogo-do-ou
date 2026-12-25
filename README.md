@@ -19,7 +19,11 @@ Você prefere isso ou aquilo? Site estático (GitHub Pages) com banco no Supabas
   P(escolher A) = 1 / (1 + e^(-(U_A - U_B) / 0,8)), com U = nota da boa menos nota
   da ruim. Cada voto move as notas em 0,15 × (resultado − previsão).
 - **Salas**: cada um vota no próprio celular; a rodada se revela quando todos os
-  presentes votaram. A partida tem 5, 10, 15 ou 20 rodadas (dá para terminar antes).
+  presentes votaram (quem some por 45 segundos deixa de contar). A partida tem 5, 10, 15
+  ou 20 rodadas (dá para terminar antes).
+- **Quem comanda a sala**: quem criou. Só essa pessoa começa, pula o dilema (sem gastar
+  rodada), revela antes da hora, passa a rodada e troca de jogo, tudo na mesma sala. Se ela
+  sair ou sumir, o comando passa para quem está há mais tempo.
 - **Fim de jogo**: destaques da mesa (quem mais ficou na minoria, almas gêmeas, a
   rodada que mais rachou, unanimidades) e um cartão por pessoa, com perfil ("Do
   contra", "Maria vai com as outras", "Lobo solitário"...), os números e uma
