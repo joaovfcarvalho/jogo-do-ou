@@ -22,7 +22,11 @@ Você prefere isso ou aquilo? Site estático (GitHub Pages) com banco no Supabas
   previsão no estilo horóscopo sorteada pelas próprias escolhas.
 - **Nomes na sala**: cada nome pertence a um aparelho; quem chega com um nome já usado
   escolhe outro.
-- **Sem graça**: sinalizações de três aparelhos diferentes tiram a alternativa do jogo.
+- **Sem graça**: sinalizações de três aparelhos diferentes tiram a alternativa do jogo
+  (no máximo 20 por dia).
+- **Limites de uso**: o banco limita votos, sugestões, sinalizações e salas por rede
+  (função `_limitar`), com folga para uma festa inteira no mesmo Wi-Fi. Guarda só um
+  resumo do IP, por dois dias.
 
 ## Arquivos
 

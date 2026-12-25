@@ -60,6 +60,13 @@
 
   function nomeEmUso(e) { return /nome em uso/.test(e.message); }
 
+  // O banco limita o uso por rede; nesse caso conferir a internet não resolve.
+  function explicar(e, padrao) {
+    if (/muitas tentativas/.test(e.message)) return 'Muita coisa em pouco tempo nesta rede. Tente de novo mais tarde.';
+    if (/sala cheia/.test(e.message)) return 'Esta sala está cheia. Crie outra.';
+    return padrao;
+  }
+
   var avisoTimer = null;
   function avisar(msg, erro) {
     var a = $('#aviso');
@@ -287,7 +294,7 @@
       $('#proxima').focus({ preventScroll: true });
     } catch (e) {
       marcarEscolha($('#dilema-solo'), null);
-      avisar('O voto não foi registrado. Confira a internet e toque de novo.', true);
+      avisar(explicar(e, 'O voto não foi registrado. Confira a internet e toque de novo.'), true);
     } finally {
       estado.votando = false;
     }
@@ -322,9 +329,9 @@
         b.disabled = true;
         Api.sinalizar(id, estado.aparelho).then(function () {
           b.textContent = 'anotado';
-        }).catch(function () {
+        }).catch(function (e) {
           b.disabled = false;
-          avisar('Não deu para anotar agora. Tente de novo.', true);
+          avisar(explicar(e, 'Não deu para anotar agora. Tente de novo.'), true);
         });
       });
       linha.appendChild(b);
@@ -357,7 +364,7 @@
       var st = await Api.criarSala($('#modo-sala').value, estado.familia, estado.jogador, estado.aparelho);
       location.hash = '#sala/' + st.codigo;
     } catch (e) {
-      avisar('Não deu para criar a sala. Confira a internet e tente de novo.', true);
+      avisar(explicar(e, 'Não deu para criar a sala. Confira a internet e tente de novo.'), true);
     } finally {
       botao.disabled = false;
     }
@@ -392,7 +399,7 @@
         pedirNome(codigo, 'Já tem ' + estado.jogador + ' nesta sala. Escolha outro nome.');
         return;
       }
-      $('#resultado-sala').textContent = 'Não deu para entrar na sala. Confira a internet e abra o link de novo.';
+      $('#resultado-sala').textContent = explicar(e, 'Não deu para entrar na sala. Confira a internet e abra o link de novo.');
     }
   }
 
@@ -591,7 +598,7 @@
       estado.salaMeuVoto = null;
       marcarEscolha($('#dilema-sala'), null);
       avisar(nomeEmUso(e) ? 'Outra pessoa entrou na sala com o seu nome. Saia e entre com outro.'
-        : 'O voto não foi registrado. Toque de novo.', true);
+        : explicar(e, 'O voto não foi registrado. Toque de novo.'), true);
     }
   }
 
@@ -609,7 +616,7 @@
       var novo = await pedir(st, par);
       if (novo) await aplicarSala(novo);
     } catch (e) {
-      avisar(erro, true);
+      avisar(explicar(e, erro), true);
     } finally {
       botoes.forEach(function (b) { b.disabled = false; });
     }
@@ -655,7 +662,7 @@
     var codigo = estado.salaCodigo;
     estado.salaCodigo = null;
     pararSala();
-    if (codigo && estado.jogador) Api.sairSala(codigo, estado.jogador).catch(function () { /* fica como ausente */ });
+    if (codigo && estado.jogador) Api.sairSala(codigo, estado.jogador, estado.aparelho).catch(function () { /* fica como ausente */ });
     location.hash = '#inicio';
   }
 
@@ -719,7 +726,7 @@
       form.reset();
       avisar('Alternativa enviada. Já pode aparecer no jogo.');
     } catch (e) {
-      avisar(/duplicate|unique/i.test(e.message) ? 'Essa alternativa já existe no jogo.' : 'Não deu para enviar. Tente de novo.', true);
+      avisar(/duplicate|unique/i.test(e.message) ? 'Essa alternativa já existe no jogo.' : explicar(e, 'Não deu para enviar. Tente de novo.'), true);
     } finally {
       botao.disabled = false;
     }
