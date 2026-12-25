@@ -55,8 +55,8 @@
     entrarSala: function (codigo, jogador, aparelho) {
       return rpc('entrar_sala', { p_codigo: codigo, p_jogador: jogador, p_aparelho: aparelho });
     },
-    sairSala: function (codigo, jogador) {
-      return rpc('sair_sala', { p_codigo: codigo, p_jogador: jogador });
+    sairSala: function (codigo, jogador, aparelho) {
+      return rpc('sair_sala', { p_codigo: codigo, p_jogador: jogador, p_aparelho: aparelho });
     },
     estadoSala: function (codigo, jogador) {
       return rpc('estado_sala', { p_codigo: codigo, p_jogador: jogador });
