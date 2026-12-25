@@ -59,6 +59,7 @@ create table public.sala_jogadores (
   sala      text not null references public.salas(codigo) on delete cascade,
   jogador   text not null,
   visto_em  timestamptz not null default now(),
+  aparelho  text,                                -- quem é dono do nome (código sorteado no navegador)
   primary key (sala, jogador)
 );
 
@@ -80,6 +81,24 @@ create table public.sala_votos (
   primary key (sala, rodada, jogador)
 );
 
+-- Quem achou cada alternativa sem graça: um aparelho conta uma vez só.
+create table public.sinalizacoes (
+  alternativa  bigint not null references public.alternativas(id) on delete cascade,
+  aparelho     text not null,
+  criada_em    timestamptz not null default now(),
+  primary key (alternativa, aparelho)
+);
+
+-- Quantas vezes cada rede usou cada função, para os limites de uso. A chave é um resumo
+-- do IP, nunca o IP; as linhas somem depois de dois dias.
+create table public.usos (
+  acao    text not null,
+  chave   text not null,
+  janela  timestamptz not null,
+  n       integer not null default 1,
+  primary key (acao, chave, janela)
+);
+
 create index votos_par_idx on public.votos (a_boa, a_ruim, b_boa, b_ruim);
 
 alter table public.alternativas   enable row level security;
@@ -88,6 +107,13 @@ alter table public.salas          enable row level security;
 alter table public.sala_jogadores enable row level security;
 alter table public.sala_rodadas   enable row level security;
 alter table public.sala_votos     enable row level security;
+alter table public.sinalizacoes   enable row level security;
+
+alter table public.usos           enable row level security;
+
+-- Além do RLS, o acesso direto às tabelas só existe para ler as alternativas.
+revoke all on all tables in schema public from anon, authenticated;
+grant select on public.alternativas to anon, authenticated;
 
 create policy "leitura das alternativas ativas" on public.alternativas
   for select to anon, authenticated using (ativa);
@@ -121,9 +147,78 @@ returns text language sql immutable set search_path = '' as $$
   select nullif(left(btrim(coalesce(p, '')), 20), '')
 $$;
 
+create function public._aparelho(p text)
+returns text language sql immutable set search_path = '' as $$
+  select nullif(left(btrim(coalesce(p, '')), 64), '')
+$$;
+
+revoke execute on function public._aparelho(text) from public, anon, authenticated;
+-- Soma um uso na janela de tempo atual e devolve o total dela.
+create function public._contar(p_acao text, p_chave text, p_janela interval)
+returns integer language plpgsql set search_path = '' as $$
+declare
+  total integer;
+begin
+  insert into public.usos as u (acao, chave, janela)
+  values (p_acao, p_chave, date_bin(p_janela, now(), timestamptz '2026-01-01'))
+  on conflict (acao, chave, janela) do update set n = u.n + 1
+  returning u.n into total;
+  if total = 1 then
+    delete from public.usos where janela < now() - interval '2 days';
+  end if;
+  return total;
+end $$;
+
+-- De que rede veio o pedido, como um resumo do IP (no IPv6 vale o bloco /64, porque cada
+-- casa tem um inteiro). Fora da API, por exemplo no painel, devolve null.
+create function public._rede()
+returns text language plpgsql stable set search_path = '' as $$
+declare
+  cab json;
+  ip  inet;
+begin
+  cab := nullif(current_setting('request.headers', true), '')::json;
+  ip := btrim(coalesce(cab->>'cf-connecting-ip', split_part(cab->>'x-forwarded-for', ',', 1)))::inet;
+  if family(ip) = 6 then
+    ip := network(set_masklen(ip, 64));
+  end if;
+  return md5(ip::text);
+exception when others then
+  return null;
+end $$;
+
+-- Conta mais um uso desta rede e diz se ela passou do limite. Os limites são folgados
+-- porque uma festa inteira no mesmo Wi-Fi conta como uma rede só.
+create function public._passou(p_acao text, p_maximo integer, p_janela interval)
+returns boolean language plpgsql set search_path = '' as $$
+declare
+  rede text := public._rede();
+begin
+  return rede is not null and public._contar(p_acao, rede, p_janela) > p_maximo;
+end $$;
+
+create function public._limitar(p_acao text, p_maximo integer, p_janela interval)
+returns void language plpgsql set search_path = '' as $$
+begin
+  if public._passou(p_acao, p_maximo, p_janela) then
+    raise exception 'muitas tentativas';
+  end if;
+end $$;
+
+-- Só os ids da opção: o que mais vier no JSON não é guardado.
+create function public._opcao(p jsonb)
+returns jsonb language sql immutable set search_path = '' as $$
+  select jsonb_build_object('boa', (p->>'boa')::bigint, 'ruim', (p->>'ruim')::bigint)
+$$;
+
 revoke execute on function public._utilidade(bigint, bigint) from public, anon, authenticated;
 revoke execute on function public._opcao_valida(text, bigint, bigint) from public, anon, authenticated;
 revoke execute on function public._nome(text) from public, anon, authenticated;
+revoke execute on function public._contar(text, text, interval) from public, anon, authenticated;
+revoke execute on function public._rede() from public, anon, authenticated;
+revoke execute on function public._passou(text, integer, interval) from public, anon, authenticated;
+revoke execute on function public._limitar(text, integer, interval) from public, anon, authenticated;
+revoke execute on function public._opcao(jsonb) from public, anon, authenticated;
 
 -- ---------------------------------------------------------------------------
 -- Voto (modelo de Bradley-Terry com atualização online)
@@ -147,12 +242,20 @@ begin
      or not public._opcao_valida(p_modo, p_b_boa, p_b_ruim) then
     raise exception 'voto inválido';
   end if;
+  perform public._limitar('votar', 1500, '1 hour');
 
   ua := public._utilidade(p_a_boa, p_a_ruim);
   ub := public._utilidade(p_b_boa, p_b_ruim);
   pa := 1 / (1 + exp(-(ua - ub) / s));
   y  := case when p_escolha = 'a' then 1 else 0 end;
   d  := k * (y - pa);
+  -- Depois de 40 votos da mesma rede numa alternativa no dia, o voto conta, mas não
+  -- mexe mais nas notas: uma rede sozinha não leva a nota para onde quiser.
+  if (select bool_or(public._passou('votar:' || x.id, 40, '1 day'))
+        from (select id from unnest(array[p_a_boa, p_a_ruim, p_b_boa, p_b_ruim]) id
+               where id is not null order by id) x) then
+    d := 0;
+  end if;
 
   -- Histórico deste mesmo par (nas duas ordens), antes do voto atual.
   select count(*),
@@ -175,7 +278,7 @@ begin
    where id in (case when y = 1 then p_a_boa else p_b_boa end, case when y = 1 then p_a_ruim else p_b_ruim end);
 
   insert into public.votos (modo, a_boa, a_ruim, b_boa, b_ruim, escolha, p_a, jogador, sala)
-  values (p_modo, p_a_boa, p_a_ruim, p_b_boa, p_b_ruim, p_escolha, pa, public._nome(p_jogador), p_sala);
+  values (p_modo, p_a_boa, p_a_ruim, p_b_boa, p_b_ruim, p_escolha, pa, public._nome(p_jogador), left(p_sala, 4));
 
   return jsonb_build_object(
     'p_a', pa,
@@ -184,14 +287,29 @@ begin
                  where a.id in (p_a_boa, p_a_ruim, p_b_boa, p_b_ruim)));
 end $$;
 
--- "Sem graça": três sinalizações tiram a alternativa do jogo.
-create function public.sinalizar(p_id bigint)
-returns void language sql security definer set search_path = '' as $$
-  update public.alternativas
-     set sinalizacoes = sinalizacoes + 1,
-         ativa = sinalizacoes + 1 < 3
-   where id = p_id;
-$$;
+-- "Sem graça": sinalizações de três aparelhos diferentes tiram a alternativa do jogo.
+create function public.sinalizar(p_id bigint, p_aparelho text default null)
+returns void language plpgsql security definer set search_path = '' as $$
+declare
+  n        integer;
+  continua boolean;
+begin
+  perform public._limitar('sinalizar', 40, '1 day');
+  select ativa into continua from public.alternativas where id = p_id for update;
+  if not found then
+    return;
+  end if;
+  insert into public.sinalizacoes (alternativa, aparelho)
+  values (p_id, coalesce(public._aparelho(p_aparelho), 'desconhecido'))
+  on conflict do nothing;
+  select count(*) into n from public.sinalizacoes where alternativa = p_id;
+  -- No máximo 20 saem por dia, para ninguém esvaziar o jogo; passando disso, a
+  -- alternativa sai na próxima sinalização de outro dia.
+  if continua and n >= 3 then
+    continua := public._contar('retirar', 'todos', '1 day') > 20;
+  end if;
+  update public.alternativas set sinalizacoes = n, ativa = continua where id = p_id;
+end $$;
 
 -- Alternativa nova sugerida por um jogador: entra na média do tipo e os votos acertam a nota.
 create function public.sugerir(p_tipo text, p_texto text, p_adulto boolean, p_autor text)
@@ -203,6 +321,7 @@ begin
   if p_tipo not in ('boa', 'ruim') or char_length(btrim(coalesce(p_texto, ''))) not between 3 and 220 then
     raise exception 'sugestão inválida';
   end if;
+  perform public._limitar('sugerir', 40, '1 day');
   select coalesce(avg(a.rating), 3) into media from public.alternativas a where a.tipo = p_tipo and a.ativa;
   insert into public.alternativas (tipo, texto, nota_inicial, fonte, adulto, rating, autor)
   values (p_tipo, btrim(p_texto), round(media::numeric, 1), 'jogador', coalesce(p_adulto, false), media, public._nome(p_autor))
@@ -248,7 +367,7 @@ begin
                    from public.sala_votos v where v.sala = s.codigo and v.rodada = s.rodada), '[]'::jsonb));
 end $$;
 
-create function public.criar_sala(p_modo text, p_familia boolean, p_jogador text)
+create function public.criar_sala(p_modo text, p_familia boolean, p_jogador text, p_aparelho text default null)
 returns jsonb language plpgsql security definer set search_path = '' as $$
 declare
   cod  text;
@@ -257,6 +376,7 @@ begin
   if nome is null or p_modo not in ('boas', 'ruins', 'misto') then
     raise exception 'sala inválida';
   end if;
+  perform public._limitar('criar_sala', 40, '1 hour');
   delete from public.salas where atualizada_em < now() - interval '2 days';
   loop
     cod := '';
@@ -266,25 +386,41 @@ begin
     exit when not exists (select 1 from public.salas where codigo = cod);
   end loop;
   insert into public.salas (codigo, modo, familia, anfitriao) values (cod, p_modo, coalesce(p_familia, false), nome);
-  insert into public.sala_jogadores (sala, jogador) values (cod, nome);
+  insert into public.sala_jogadores (sala, jogador, aparelho) values (cod, nome, public._aparelho(p_aparelho));
   return public.estado_sala(cod, nome);
 end $$;
 
-create function public.entrar_sala(p_codigo text, p_jogador text)
+-- Um nome por aparelho em cada sala. Quem saiu do ar há mais de 45 segundos perde
+-- a reserva do nome, para a pessoa poder voltar por outro navegador.
+create function public.entrar_sala(p_codigo text, p_jogador text, p_aparelho text default null)
 returns jsonb language plpgsql security definer set search_path = '' as $$
 declare
   nome text := public._nome(p_jogador);
+  apar text := public._aparelho(p_aparelho);
 begin
-  if nome is null or not exists (select 1 from public.salas where codigo = upper(p_codigo)) then
+  -- Trava a sala, para dois nomes iguais não entrarem no mesmo instante.
+  perform 1 from public.salas where codigo = upper(p_codigo) for update;
+  if nome is null or not found then
     return null;
   end if;
-  insert into public.sala_jogadores (sala, jogador) values (upper(p_codigo), nome)
-  on conflict (sala, jogador) do update set visto_em = now();
+  if exists (select 1 from public.sala_jogadores j
+              where j.sala = upper(p_codigo) and lower(j.jogador) = lower(nome)
+                and j.aparelho is not null and j.aparelho is distinct from apar
+                and j.visto_em > now() - interval '45 seconds') then
+    raise exception 'nome em uso';
+  end if;
+  perform public._limitar('entrar_sala', 400, '1 hour');
+  if (select count(*) from public.sala_jogadores j where j.sala = upper(p_codigo) and j.jogador <> nome) >= 50 then
+    raise exception 'sala cheia';
+  end if;
+  insert into public.sala_jogadores (sala, jogador, aparelho) values (upper(p_codigo), nome, apar)
+  on conflict (sala, jogador) do update
+     set visto_em = now(), aparelho = coalesce(excluded.aparelho, public.sala_jogadores.aparelho);
   return public.estado_sala(p_codigo, nome);
 end $$;
 
--- Sai da sala: some da lista de todo mundo.
-create function public.sair_sala(p_codigo text, p_jogador text)
+-- Sai da sala: some da lista de todo mundo. Só o aparelho dono do nome consegue tirá-lo.
+create function public.sair_sala(p_codigo text, p_jogador text, p_aparelho text default null)
 returns jsonb language plpgsql security definer set search_path = '' as $$
 declare
   s public.salas;
@@ -293,7 +429,12 @@ begin
   if not found then
     return null;
   end if;
-  delete from public.sala_jogadores where sala = s.codigo and jogador = public._nome(p_jogador);
+  delete from public.sala_jogadores j
+   where j.sala = s.codigo and j.jogador = public._nome(p_jogador)
+     and (j.aparelho is null or j.aparelho = public._aparelho(p_aparelho));
+  if not found then
+    return public.estado_sala(s.codigo);
+  end if;
   -- Se só faltava essa pessoa votar, a rodada se revela (os votos dados continuam valendo).
   if s.rodada > 0 and not s.revelada
      and exists (select 1 from public.sala_votos v where v.sala = s.codigo and v.rodada = s.rodada)
@@ -324,12 +465,13 @@ begin
      and (s.rodada = 0 or s.rodada - s.inicio_partida + 1 < s.total_rodadas)
      and public._opcao_valida(s.modo, (nova_rodada.p_a->>'boa')::bigint, (nova_rodada.p_a->>'ruim')::bigint)
      and public._opcao_valida(s.modo, (nova_rodada.p_b->>'boa')::bigint, (nova_rodada.p_b->>'ruim')::bigint) then
+    perform public._limitar('rodada', 600, '1 hour');
     update public.salas
-       set rodada = rodada + 1, opcao_a = nova_rodada.p_a, opcao_b = nova_rodada.p_b,
+       set rodada = rodada + 1, opcao_a = public._opcao(nova_rodada.p_a), opcao_b = public._opcao(nova_rodada.p_b),
            revelada = false, p_a = null, atualizada_em = now()
      where codigo = s.codigo;
     insert into public.sala_rodadas (sala, rodada, opcao_a, opcao_b)
-    values (s.codigo, s.rodada + 1, nova_rodada.p_a, nova_rodada.p_b);
+    values (s.codigo, s.rodada + 1, public._opcao(nova_rodada.p_a), public._opcao(nova_rodada.p_b));
   end if;
   return public.estado_sala(s.codigo);
 end $$;
@@ -349,20 +491,22 @@ begin
      and p_total between 3 and 30
      and public._opcao_valida(s.modo, (nova_partida.p_a->>'boa')::bigint, (nova_partida.p_a->>'ruim')::bigint)
      and public._opcao_valida(s.modo, (nova_partida.p_b->>'boa')::bigint, (nova_partida.p_b->>'ruim')::bigint) then
+    perform public._limitar('rodada', 600, '1 hour');
     update public.salas
        set rodada = rodada + 1, inicio_partida = rodada + 1, total_rodadas = p_total, encerrada = false,
-           opcao_a = nova_partida.p_a, opcao_b = nova_partida.p_b,
+           opcao_a = public._opcao(nova_partida.p_a), opcao_b = public._opcao(nova_partida.p_b),
            revelada = false, p_a = null, atualizada_em = now()
      where codigo = s.codigo;
     insert into public.sala_rodadas (sala, rodada, opcao_a, opcao_b)
-    values (s.codigo, s.rodada + 1, nova_partida.p_a, nova_partida.p_b);
+    values (s.codigo, s.rodada + 1, public._opcao(nova_partida.p_a), public._opcao(nova_partida.p_b));
   end if;
   return public.estado_sala(s.codigo);
 end $$;
 
 -- Voto dentro da sala: vale um por jogador por rodada, conta também no placar geral,
--- e a rodada se revela sozinha quando todos os presentes votaram.
-create function public.votar_sala(p_codigo text, p_rodada integer, p_jogador text, p_escolha text)
+-- e a rodada se revela sozinha quando todos os presentes votaram. Depois de revelada
+-- a rodada não aceita mais voto.
+create function public.votar_sala(p_codigo text, p_rodada integer, p_jogador text, p_escolha text, p_aparelho text default null)
 returns jsonb language plpgsql security definer set search_path = '' as $$
 declare
   s    public.salas;
@@ -371,8 +515,14 @@ declare
   n    integer;
 begin
   select * into s from public.salas where codigo = upper(p_codigo) for update;
-  if not found or nome is null or s.rodada <> p_rodada or s.opcao_a is null or p_escolha not in ('a', 'b') then
+  if not found or nome is null or s.rodada <> p_rodada or s.opcao_a is null or s.revelada
+     or p_escolha not in ('a', 'b') then
     return public.estado_sala(p_codigo, nome);
+  end if;
+  if exists (select 1 from public.sala_jogadores j
+              where j.sala = s.codigo and j.jogador = nome
+                and j.aparelho <> public._aparelho(p_aparelho)) then
+    raise exception 'nome em uso';
   end if;
   insert into public.sala_votos (sala, rodada, jogador, escolha) values (s.codigo, s.rodada, nome, p_escolha)
   on conflict do nothing;

@@ -4,8 +4,9 @@ Você prefere isso ou aquilo? Site estático (GitHub Pages) com banco no Supabas
 
 ## Como funciona
 
-- **Alternativas**: as 437 da planilha do João e do Bruno (nota 1 a 5 = intensidade:
-  quão boa ou quão ruim), mais as que a galera sugerir no próprio jogo.
+- **Alternativas**: 737 no banco, sendo 437 da planilha do João e do Bruno (nota 1 a 5 =
+  intensidade: quão boa ou quão ruim) e 300 escritas por IA, mais as que a galera
+  sugerir no próprio jogo.
 - **Pareamento**: sorteia a opção A e procura uma B de peso parecido, para o dilema
   ficar difícil (dá para desligar e jogar no aleatório puro).
   No jogo solo, "Pular" troca o par sem votar e sem mexer nas notas.
@@ -20,7 +21,13 @@ Você prefere isso ou aquilo? Site estático (GitHub Pages) com banco no Supabas
   rodada que mais rachou, unanimidades) e um cartão por pessoa, com perfil ("Do
   contra", "Maria vai com as outras", "Lobo solitário"...), os números e uma
   previsão no estilo horóscopo sorteada pelas próprias escolhas.
-- **Sem graça**: três sinalizações tiram a alternativa do jogo.
+- **Nomes na sala**: cada nome pertence a um aparelho; quem chega com um nome já usado
+  escolhe outro.
+- **Sem graça**: sinalizações de três aparelhos diferentes tiram a alternativa do jogo
+  (no máximo 20 por dia).
+- **Limites de uso**: o banco limita votos, sugestões, sinalizações e salas por rede
+  (função `_limitar`), com folga para uma festa inteira no mesmo Wi-Fi. Guarda só um
+  resumo do IP, por dois dias.
 
 ## Arquivos
 
@@ -32,8 +39,8 @@ Você prefere isso ou aquilo? Site estático (GitHub Pages) com banco no Supabas
 - `js/app.js`: telas, jogo solo e salas.
 - `js/config.js`: endereço do banco e chave publicável.
 - `supabase/schema.sql`: tabelas, RLS e funções. O site só lê `alternativas`;
-  tudo o que escreve passa pelas funções, que validam o que chega.
-- `supabase/migracoes/`: as mudanças aplicadas no banco depois da primeira versão.
+  tudo o que escreve passa pelas funções, que validam o que chega. É o retrato do
+  banco em produção: toda mudança aplicada lá entra aqui também.
 - `.github/workflows/manter-ativo.yml`: consulta o banco todo dia para o
   plano gratuito do Supabase não pausar o projeto.
 
