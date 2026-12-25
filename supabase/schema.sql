@@ -99,6 +99,24 @@ create table public.usos (
   primary key (acao, chave, janela)
 );
 
+-- Dilema do dia: o mesmo par para todo mundo, um voto por aparelho.
+create table public.dilemas_do_dia (
+  dia     date primary key,
+  modo    text not null check (modo in ('boas', 'ruins', 'misto')),
+  a_boa   bigint references public.alternativas(id),
+  a_ruim  bigint references public.alternativas(id),
+  b_boa   bigint references public.alternativas(id),
+  b_ruim  bigint references public.alternativas(id)
+);
+
+create table public.votos_do_dia (
+  dia        date not null references public.dilemas_do_dia(dia) on delete cascade,
+  aparelho   text not null,
+  escolha    text not null check (escolha in ('a', 'b')),
+  criado_em  timestamptz not null default now(),
+  primary key (dia, aparelho)
+);
+
 create index votos_par_idx on public.votos (a_boa, a_ruim, b_boa, b_ruim);
 
 alter table public.alternativas   enable row level security;
@@ -108,6 +126,8 @@ alter table public.sala_jogadores enable row level security;
 alter table public.sala_rodadas   enable row level security;
 alter table public.sala_votos     enable row level security;
 alter table public.sinalizacoes   enable row level security;
+alter table public.dilemas_do_dia enable row level security;
+alter table public.votos_do_dia   enable row level security;
 
 alter table public.usos           enable row level security;
 
@@ -336,6 +356,102 @@ returns jsonb language sql security definer set search_path = '' as $$
     'alternativas', (select count(*) from public.alternativas where ativa),
     'votos', (select count(*) from public.votos))
 $$;
+
+-- ---------------------------------------------------------------------------
+-- Dilema do dia (vira à meia-noite do Rio)
+-- ---------------------------------------------------------------------------
+
+-- Alternativa para o dilema de um dia: nunca uma pesada, e de preferência uma que não
+-- saiu nos últimos 60 dias. Com p_perto, procura uma de nota parecida com a dele.
+create function public._sortear_do_dia(p_dia date, p_tipo text, p_perto bigint default null)
+returns bigint language sql volatile set search_path = '' as $$
+  select a.id
+    from public.alternativas a
+    left join public.alternativas perto on perto.id = p_perto
+   where a.tipo = p_tipo and a.ativa and not a.adulto and a.id is distinct from p_perto
+   order by exists (select 1 from public.dilemas_do_dia d
+                     where d.dia > p_dia - 60 and a.id in (d.a_boa, d.a_ruim, d.b_boa, d.b_ruim)),
+            coalesce(abs(a.rating - perto.rating), 0) + random() * 0.25
+   limit 1
+$$;
+revoke execute on function public._sortear_do_dia(date, text, bigint) from public, anon, authenticated;
+
+-- O dilema de hoje (sorteado na primeira visita do dia) e o resultado de ontem. O
+-- placar de hoje só aparece para quem já votou.
+create function public.dilema_do_dia(p_aparelho text)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  hoje  date := (now() at time zone 'America/Sao_Paulo')::date;
+  apar  text := public._aparelho(p_aparelho);
+  d     public.dilemas_do_dia;
+  o     public.dilemas_do_dia;
+  meu   text;
+begin
+  select * into d from public.dilemas_do_dia where dia = hoje;
+  if not found then
+    d.dia := hoje;
+    d.modo := (array['boas', 'ruins', 'misto'])[1 + (hoje - date '2026-01-01') % 3];
+    if d.modo <> 'ruins' then
+      d.a_boa := public._sortear_do_dia(hoje, 'boa');
+      d.b_boa := public._sortear_do_dia(hoje, 'boa', d.a_boa);
+    end if;
+    if d.modo <> 'boas' then
+      d.a_ruim := public._sortear_do_dia(hoje, 'ruim');
+      d.b_ruim := public._sortear_do_dia(hoje, 'ruim', d.a_ruim);
+    end if;
+    insert into public.dilemas_do_dia select d.* on conflict do nothing;
+    select * into d from public.dilemas_do_dia where dia = hoje;
+  end if;
+  select v.escolha into meu from public.votos_do_dia v where v.dia = hoje and v.aparelho = apar;
+  select * into o from public.dilemas_do_dia where dia = hoje - 1;
+  return jsonb_build_object(
+    'dia', d.dia, 'modo', d.modo,
+    'opcao_a', jsonb_build_object('boa', d.a_boa, 'ruim', d.a_ruim),
+    'opcao_b', jsonb_build_object('boa', d.b_boa, 'ruim', d.b_ruim),
+    'textos', (select jsonb_object_agg(a.id, a.texto) from public.alternativas a
+                where a.id in (d.a_boa, d.a_ruim, d.b_boa, d.b_ruim, o.a_boa, o.a_ruim, o.b_boa, o.b_ruim)),
+    'escolha', meu,
+    'placar', case when meu is not null then public._placar_do_dia(hoje) end,
+    'ontem', case when o.dia is not null then jsonb_build_object(
+      'opcao_a', jsonb_build_object('boa', o.a_boa, 'ruim', o.a_ruim),
+      'opcao_b', jsonb_build_object('boa', o.b_boa, 'ruim', o.b_ruim),
+      'placar', public._placar_do_dia(o.dia)) end);
+end $$;
+
+create function public._placar_do_dia(p_dia date)
+returns jsonb language sql stable set search_path = '' as $$
+  select jsonb_build_object('total', count(*), 'a', count(*) filter (where escolha = 'a'))
+    from public.votos_do_dia where dia = p_dia
+$$;
+revoke execute on function public._placar_do_dia(date) from public, anon, authenticated;
+
+-- Um voto por aparelho; conta também para as notas. Se o dia virou enquanto a página
+-- estava aberta, o voto não vale e volta o dilema novo.
+create function public.votar_dia(p_dia date, p_escolha text, p_aparelho text, p_jogador text default null)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  d    public.dilemas_do_dia;
+  apar text := public._aparelho(p_aparelho);
+  n    integer;
+begin
+  if apar is null or p_escolha is null or p_escolha not in ('a', 'b') then
+    raise exception 'voto inválido';
+  end if;
+  select * into d from public.dilemas_do_dia
+   where dia = p_dia and dia = (now() at time zone 'America/Sao_Paulo')::date;
+  if found and not exists (select 1 from public.votos_do_dia v where v.dia = d.dia and v.aparelho = apar) then
+    -- O aparelho é só um código do navegador: sem limite por rede, dava para inventar votos.
+    perform public._limitar('votar_dia', 200, '1 day');
+    insert into public.votos_do_dia (dia, aparelho, escolha) values (d.dia, apar, p_escolha)
+    on conflict do nothing;
+    get diagnostics n = row_count;
+    -- Alternativa tirada do jogo no meio do dia não mexe mais nas notas.
+    if n = 1 and public._opcao_valida(d.modo, d.a_boa, d.a_ruim) and public._opcao_valida(d.modo, d.b_boa, d.b_ruim) then
+      perform public.votar(d.modo, d.a_boa, d.a_ruim, d.b_boa, d.b_ruim, p_escolha, p_jogador);
+    end if;
+  end if;
+  return public.dilema_do_dia(apar);
+end $$;
 
 -- ---------------------------------------------------------------------------
 -- Salas (vários celulares no mesmo dilema)

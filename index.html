@@ -37,6 +37,11 @@
         <input id="nome" name="nome" type="text" maxlength="20" autocomplete="nickname" placeholder="Ex.: Bruno">
       </label>
 
+      <a class="modo modo-dia" href="#dia">
+        <span class="modo-nome">Dilema do dia</span>
+        <span class="modo-desc">Um só por dia, igual para todo mundo. Vote e veja o que a galera escolheu.</span>
+      </a>
+
       <h2 class="subtitulo">Escolha o jogo</h2>
       <div class="modos">
         <button class="modo" data-modo="boas">
@@ -96,6 +101,23 @@
       <div class="acoes-jogo">
         <button id="pular" class="botao botao-secundario" hidden>Pular</button>
         <button id="proxima" class="botao" hidden>Próxima</button>
+      </div>
+    </section>
+
+    <!-- Dilema do dia -->
+    <section id="tela-dia" class="tela" hidden aria-label="Dilema do dia">
+      <div class="barra-jogo">
+        <a class="voltar" href="#inicio">Trocar de jogo</a>
+        <span class="etiqueta">Dilema do dia <span id="data-dia"></span></span>
+      </div>
+      <div id="dilema-dia" class="dilema"></div>
+      <div id="resultado-dia" class="resultado" aria-live="polite"></div>
+      <div class="acoes-jogo">
+        <button id="convidar-dia" class="botao" hidden>Mandar para a galera</button>
+      </div>
+      <div id="ontem" hidden>
+        <h2 class="subtitulo">Ontem</h2>
+        <p id="ontem-texto" class="nota"></p>
       </div>
     </section>
 

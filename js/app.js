@@ -19,6 +19,7 @@
     // solo
     modo: 'boas', par: null, votando: false, votado: false,
     // sala
+    dia: null,
     rodadas: ler('rodadas', 10),
     sala: null, salaCodigo: null, salaTimer: null, salaOcupada: false,
     salaRodada: -1, salaRevelada: false, salaMeuVoto: null, salaPar: null, salaFim: null
@@ -150,7 +151,9 @@
 
   // ---------------------------------------------------------------- o dilema
 
-  function montarDilema(container, modo, par, aoEscolher) {
+  // textos: id -> texto, quando o dilema já vem com eles (o do dia); senão usa a lista.
+  function montarDilema(container, modo, par, aoEscolher, textos) {
+    function texto(id) { return textos ? textos[id] : estado.porId.get(id).texto; }
     container.dataset.estado = 'votando';
     container.innerHTML = '';
     ['a', 'b'].forEach(function (lado, i) {
@@ -166,15 +169,15 @@
       if (modo === 'misto') {
         var ganha = el('span', 'opcao-parte');
         ganha.appendChild(el('span', 'opcao-rotulo', 'Ganha'));
-        ganha.appendChild(document.createTextNode(estado.porId.get(opcao.boa).texto));
+        ganha.appendChild(document.createTextNode(texto(opcao.boa)));
         var mas = el('span', 'opcao-parte');
         mas.appendChild(el('span', 'opcao-rotulo', 'Mas'));
-        mas.appendChild(document.createTextNode(estado.porId.get(opcao.ruim).texto));
+        mas.appendChild(document.createTextNode(texto(opcao.ruim)));
         botao.appendChild(ganha);
         botao.appendChild(mas);
       } else {
         var id = opcao.boa != null ? opcao.boa : opcao.ruim;
-        botao.appendChild(el('span', 'opcao-parte', estado.porId.get(id).texto));
+        botao.appendChild(el('span', 'opcao-parte', texto(id)));
       }
       botao.appendChild(el('span', 'opcao-pct'));
       botao.appendChild(el('span', 'opcao-nomes'));
@@ -213,7 +216,7 @@
 
   // ---------------------------------------------------------------- telas
 
-  var TELAS = ['inicio', 'jogo', 'entrar', 'sala', 'ranking', 'sugerir'];
+  var TELAS = ['inicio', 'jogo', 'dia', 'entrar', 'sala', 'ranking', 'sugerir'];
 
   function mostrar(nome) {
     TELAS.forEach(function (t) { $('#tela-' + t).hidden = t !== nome; });
@@ -226,6 +229,7 @@
     var partes = h.split('/');
     if (partes[0] === 'jogo' && MODOS[partes[1]]) return abrirJogo(partes[1]);
     if (partes[0] === 'sala' && /^[A-Za-z]{4}$/.test(partes[1] || '')) return abrirSala(partes[1].toUpperCase());
+    if (partes[0] === 'dia') return abrirDia();
     if (partes[0] === 'ranking') return abrirRanking();
     if (partes[0] === 'sugerir') return mostrar('sugerir');
     abrirInicio();
@@ -347,6 +351,80 @@
       linha.appendChild(b);
     });
     res.appendChild(linha);
+  }
+
+  // ---------------------------------------------------------------- dilema do dia
+
+  async function abrirDia() {
+    mostrar('dia');
+    estado.dia = null;
+    $('#dilema-dia').innerHTML = '';
+    $('#ontem').hidden = true;
+    $('#convidar-dia').hidden = true;
+    $('#resultado-dia').textContent = 'Carregando o dilema de hoje…';
+    try {
+      desenharDia(await Api.dilemaDoDia(estado.aparelho));
+    } catch (e) {
+      $('#resultado-dia').textContent = 'Não deu para carregar o dilema de hoje. Confira a internet e abra de novo.';
+    }
+  }
+
+  function desenharDia(d) {
+    estado.dia = d;
+    var caixa = $('#dilema-dia');
+    montarDilema(caixa, d.modo, parDaSala(d.opcao_a, d.opcao_b), votarNoDia, d.textos);
+    $('#data-dia').textContent = d.dia.split('-').reverse().slice(0, 2).join('/');
+    $('#convidar-dia').hidden = false;
+    if (d.escolha) mostrarPlacarDia(d);
+    else $('#resultado-dia').textContent = 'Vote para ver o que a galera escolheu.';
+
+    var o = d.ontem;
+    $('#ontem').hidden = !(o && o.placar.total);
+    if (o && o.placar.total) {
+      var par = parDaSala(o.opcao_a, o.opcao_b), t = o.placar.total, a = o.placar.a;
+      var lado = a * 2 >= t ? 'a' : 'b';
+      $('#ontem-texto').textContent = a * 2 === t
+        ? textoDoLado(par.a, d.textos) + ' ou ' + textoDoLado(par.b, d.textos) + ': deu empate, com ' + plural(t, 'voto', 'votos') + '.'
+        : pct(Math.max(a, t - a) / t) + ' foram de ' + textoDoLado(par[lado], d.textos) + ', contra ' +
+          textoDoLado(par[lado === 'a' ? 'b' : 'a'], d.textos) + ' (' + plural(t, 'voto', 'votos') + ').';
+    }
+  }
+
+  function textoDoLado(opcao, textos) {
+    return [opcao.boa, opcao.ruim].filter(function (id) { return id != null; })
+      .map(function (id) { return '“' + textos[id] + '”'; }).join(' com ');
+  }
+
+  function mostrarPlacarDia(d) {
+    var total = d.placar.total, a = d.placar.a;
+    var iguais = d.escolha === 'a' ? a : total - a;
+    revelarDilema($('#dilema-dia'), { pctA: a / total, escolha: d.escolha });
+    $('#resultado-dia').textContent = (total === 1 ? 'Você abriu a votação de hoje. Chame a galera.'
+      : iguais === total ? 'Até agora, os ' + total + ' votos são iguais ao seu.'
+      : iguais === 1 ? 'Só você foi nessa, entre ' + total + ' votos.'
+      : iguais + ' de ' + total + ' votos são iguais ao seu.') + ' Amanhã tem outro.';
+  }
+
+  async function votarNoDia(lado) {
+    var antes = estado.dia;
+    if (!antes || antes.escolha || estado.votando) return;
+    estado.votando = true;
+    marcarEscolha($('#dilema-dia'), lado);
+    try {
+      var d = await Api.votarDia(antes.dia, lado, estado.aparelho, estado.jogador || null);
+      if (d.dia !== antes.dia) {
+        desenharDia(d);
+        avisar('Virou o dia: este é o dilema novo.');
+      } else {
+        estado.dia = d;
+        mostrarPlacarDia(d);
+      }
+    } catch (e) {
+      marcarEscolha($('#dilema-dia'), null);
+      avisar(explicar(e, 'O voto não foi registrado. Confira a internet e toque de novo.'), true);
+    } finally {
+      estado.votando = false;
+    }
   }
 
   // ---------------------------------------------------------------- sala
@@ -676,10 +754,18 @@
     location.hash = '#inicio';
   }
 
-  async function convidar() {
-    var link = location.origin + location.pathname + '#sala/' + estado.salaCodigo;
+  function convidar() { return compartilhar('#sala/' + estado.salaCodigo, 'Entra na sala ' + estado.salaCodigo); }
+
+  function convidarDia() {
+    var par = parDaSala(estado.dia.opcao_a, estado.dia.opcao_b);
+    return compartilhar('#dia', 'Dilema do dia: ' + textoDoLado(par.a, estado.dia.textos) + ' ou ' +
+      textoDoLado(par.b, estado.dia.textos) + '?');
+  }
+
+  async function compartilhar(ancora, texto) {
+    var link = location.origin + location.pathname + ancora;
     if (navigator.share) {
-      try { await navigator.share({ title: 'Jogo do Ou', text: 'Entra na sala ' + estado.salaCodigo, url: link }); return; }
+      try { await navigator.share({ title: 'Jogo do Ou', text: texto, url: link }); return; }
       catch (e) { /* cancelou o compartilhamento: cai para copiar */ }
     }
     try {
@@ -778,6 +864,7 @@
   $('#proxima').addEventListener('click', novoParSolo);
   $('#sair-sala').addEventListener('click', sairSala);
   $('#convidar').addEventListener('click', convidar);
+  $('#convidar-dia').addEventListener('click', convidarDia);
   $('#sala-comecar').addEventListener('click', novaPartida);
   $('#sala-de-novo').addEventListener('click', novaPartida);
   $('#sala-proxima').addEventListener('click', proximaRodada);
